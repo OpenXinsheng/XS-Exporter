@@ -468,11 +468,21 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     await waitUntil(async () => {
       if (dialogs.length > dialogsBeforeExport) throw new Error(`导出出现意外对话框：${dialogs[dialogs.length - 1].message}`);
       firstTree = await readOpfsTree(page, "ObsidianVault");
-      return firstTree && Object.keys(firstTree.directories.md?.files || {}).length >= 1 ? firstTree : null;
+      const mdFiles = firstTree?.directories?.md?.files || {};
+      const md = mdFiles["E2E 升级版帖子.md"];
+      const picDirs = Object.values(firstTree?.directories?.pic?.directories || {});
+      // OPFS 在 createWritable 关闭期间可能短暂出现 .crswap 临时文件；等到所有预期文件稳定落盘后再断言。
+      const picsStable = picDirs.length === 1 && picDirs.every((entry) => {
+        const names = Object.keys(entry.files || {}).sort();
+        return names.length === 2 && names[0] === "001.jpg" && names[1] === "002.png";
+      });
+      return Object.keys(mdFiles).length >= 1 && md?.text?.endsWith("\n") && picsStable
+        && Object.keys(firstTree?.directories?.emoji?.files || {}).length === 1
+        ? firstTree : null;
     }, { timeout: 40000, interval: 150, label: "第一次导出的 md 文件" });
 
     assert.deepEqual(Object.keys(firstTree.files), []);
-    assert.deepEqual(Object.keys(firstTree.directories).sort(), ["md", "pic"]);
+    assert.deepEqual(Object.keys(firstTree.directories).sort(), ["emoji", "md", "pic"]);
     const mdDir = firstTree.directories.md;
     assert.deepEqual(Object.keys(mdDir.files), ["E2E 升级版帖子.md"]);
     assert.deepEqual(Object.keys(mdDir.directories), []);
@@ -494,26 +504,42 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     assert.ok(firstPics.files["001.jpg"].size > 102400);
     assert.ok(firstPics.files["002.png"].size > 102400);
 
+    const emojiDir = firstTree.directories.emoji;
+    assert.deepEqual(Object.keys(emojiDir.directories), []);
+    const emojiNames = Object.keys(emojiDir.files);
+    assert.equal(emojiNames.length, 1, "三个位置使用同一张表情，只应在公共 emoji/ 中保存一份");
+    const emojiName = emojiNames[0];
+    assert.match(emojiName, /^emoji-[0-9a-f]{32}\.png$/);
+    assert.equal(emojiDir.files[emojiName].size, fs.statSync(path.join(FIXTURES, "small-icon.png")).size);
+    assert.equal(emojiDir.files[emojiName].sha256, sha256File(path.join(FIXTURES, "small-icon.png")));
+
     const smallBase64 = fs.readFileSync(path.join(FIXTURES, "small-icon.png")).toString("base64");
     const smallDataUrl = `data:image/png;base64,${smallBase64}`;
-    const emojiHtml = `<img src="${smallDataUrl}" alt="微笑" width="16" height="16" style="width:1em;height:1em;max-width:none;vertical-align:-0.15em;display:inline-block;" />`;
+    const emojiSrc = `../emoji/${emojiName}`;
+    const emojiHtml = `<img src="${emojiSrc}" alt="微笑" width="16" height="16" style="width:1em;height:1em;max-width:none;vertical-align:-0.15em;display:inline-block;" />`;
     assert.ok(markdown.startsWith("# E2E 升级版帖子\n"));
     assert.match(markdown, /## 正文/);
     assert.ok(markdown.includes("**抓取与清洗沿用原插件**"));
     assert.ok(markdown.includes(`![小表情](${smallDataUrl})`));
-    assert.equal(markdown.split(smallDataUrl).length - 1, 4, "一张正文小图 + 三处评论/楼中楼表情都应内嵌同一张小图");
-    assert.equal(markdown.split(emojiHtml).length - 1, 3, "三处评论/楼中楼表情应输出为字符等宽的内联 HTML 图片");
+    assert.equal(markdown.split(smallDataUrl).length - 1, 1, "正文里的普通小图仍是 Markdown Base64 内嵌");
+    assert.equal(markdown.split(emojiHtml).length - 1, 3, "三处评论/楼中楼表情应引用公共 emoji/ 下的同一张等宽内联图片");
     assert.equal(markdown.includes("![微笑]("), false);
-    assert.equal(markdown.match(/data:image\//g).length, 4);
+    assert.equal(markdown.includes(`<img src="${smallDataUrl}"`), false, "表情不应再重复内嵌大段 Base64");
+    assert.equal(markdown.match(/data:image\//g).length, 1);
     assert.equal(markdown.includes("data:video"), false);
     assert.equal(markdown.includes("xinsheng-image.huawei.com"), false);
     assert.ok(markdown.includes(`![演示视频封面](../pic/${firstFolder}/001.jpg)`));
     assert.ok(markdown.includes("**演示视频**"));
     assert.ok(markdown.includes("视频简介"));
     assert.equal(markdown.split(`![大图](../pic/${firstFolder}/002.png)`).length - 1, 2, "同一张大图的两次引用应复用同一文件");
-    assert.match(markdown, /- \*\*评论者乙\*\* · 2楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 👍 5 · 回复 1/);
-    assert.match(markdown, /    - \*\*回复者丙\*\* · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 👍 1/);
-    assert.match(markdown, /- \*\*评论者丁\*\* · 3楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+    assert.match(markdown, /^评论者乙 · 2楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 点赞 5 · 回复 1  \n一级评论来了 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
+    assert.match(markdown, /^> 回复者丙 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 点赞 1  \n> 楼中楼回复 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
+    assert.match(markdown, /^评论者丁 · 3楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}  \n第二条评论 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
+    assert.equal(markdown.includes("**评论者乙**"), false);
+    assert.equal(markdown.includes("**回复者丙**"), false);
+    assert.equal(markdown.includes("👍"), false);
+    assert.equal(markdown.includes("- 评论者乙"), false);
+    assert.equal(markdown.includes("- 回复者丙"), false);
     assert.equal(markdown.includes("### 2楼"), false);
     assert.equal(markdown.includes("#### 回复"), false);
     assert.equal(markdown.includes("> **时间：**"), false);
@@ -530,9 +556,12 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
       assert.equal(path.posix.dirname(resolved), `pic/${firstFolder}`);
       assert.ok(Object.prototype.hasOwnProperty.call(firstPics.files, path.posix.basename(resolved)), `${relative} 必须指向已保存图片`);
     }
+    const emojiImageSources = Array.from(markdown.matchAll(/<img src="(\.\.\/emoji\/[^"]+)"/g), (match) => match[1]);
+    assert.deepEqual([...new Set(emojiImageSources)], [emojiSrc]);
+    assert.equal(path.posix.normalize(path.posix.join("md", emojiSrc)), `emoji/${emojiName}`);
     assert.equal(dialogs.length, dialogsBeforeExport, "正常导出不应触发警告对话框");
     assert.equal(server.requests.some((request) => request.path.startsWith("/next/pic/")), false, "改写相对图片路径时不应向心声站点发出虚假的图片请求");
-    t.diagnostic(`首次导出：md/${firstMdName}；大图目录 pic/${firstFolder}；001.jpg + 002.png；4 处 Base64 内嵌`);
+    t.diagnostic(`首次导出：md/${firstMdName}；大图目录 pic/${firstFolder}；公共表情 emoji/${emojiName}；1 处普通小图 Base64 内嵌`);
 
     // 4) 工具栏弹窗：只保留 Markdown 版设置，预览、保存、目录状态都正确。
     const popup = await context.newPage();
@@ -574,8 +603,18 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     await waitUntil(async () => {
       if (dialogs.length > dialogsBeforeSecond) throw new Error(`第二次导出出现意外对话框：${dialogs[dialogs.length - 1].message}`);
       secondTree = await readOpfsTree(page, "ObsidianVault");
-      return secondTree && Object.keys(secondTree.directories.md?.files || {}).length >= 2 ? secondTree : null;
+      const mdFiles = secondTree?.directories?.md?.files || {};
+      const md2 = mdFiles["E2E 升级版帖子 (2).md"];
+      const picDirs = Object.values(secondTree?.directories?.pic?.directories || {});
+      const picsStable = picDirs.length === 2 && picDirs.every((entry) => {
+        const names = Object.keys(entry.files || {}).sort();
+        return names.length === 2 && names[0] === "001.jpg" && names[1] === "002.png";
+      });
+      return Object.keys(mdFiles).length >= 2 && md2?.text?.endsWith("\n") && picsStable
+        && Object.keys(secondTree?.directories?.emoji?.files || {}).length === 1
+        ? secondTree : null;
     }, { timeout: 40000, interval: 150, label: "第二次导出的 md 文件" });
+    assert.deepEqual(Object.keys(secondTree.directories).sort(), ["emoji", "md", "pic"]);
     assert.deepEqual(Object.keys(secondTree.directories.md.files).sort(), ["E2E 升级版帖子 (2).md", "E2E 升级版帖子.md"]);
     assert.equal(secondTree.directories.md.files[firstMdName].text, markdown, "第一次导出的 Markdown 不应被覆盖");
     const secondMdName = "E2E 升级版帖子 (2).md";
@@ -592,7 +631,10 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     assert.ok(secondMarkdown.includes(`../pic/${secondFolder}/001.jpg`));
     assert.ok(secondMarkdown.includes(`../pic/${secondFolder}/002.png`));
     assert.equal(secondMarkdown.includes(`../pic/${firstFolder}/`), false);
-    assert.equal(secondMarkdown.split(smallDataUrl).length - 1, 4);
+    assert.equal(secondMarkdown.split(smallDataUrl).length - 1, 1);
+    assert.equal(secondMarkdown.split(emojiHtml).length - 1, 3);
+    assert.deepEqual(Object.keys(secondTree.directories.emoji.files), [emojiName], "再次导出应复用同一个公共表情文件");
+    assert.equal(secondTree.directories.emoji.files[emojiName].sha256, emojiDir.files[emojiName].sha256);
     assert.equal(secondTree.directories.pic.directories[firstFolder].files["001.jpg"].sha256, firstPics.files["001.jpg"].sha256);
     t.diagnostic(`重复导出：md/${secondMdName}；新大图目录 pic/${secondFolder}；旧目录保持不变`);
 
@@ -616,7 +658,9 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     await waitUntil(async () => {
       if (dialogs.length > dialogsBeforeSmallOnly) throw new Error(`无大图帖子导出出现意外对话框：${dialogs[dialogs.length - 1].message}`);
       smallOnlyTree = await readOpfsTree(smallOnlyPage, "NoPicVault");
-      return smallOnlyTree && Object.keys(smallOnlyTree.directories.md?.files || {}).length >= 1 ? smallOnlyTree : null;
+      const smallMd = smallOnlyTree?.directories?.md?.files?.["E2E 无大图帖子.md"];
+      return smallOnlyTree && Object.keys(smallOnlyTree.directories.md?.files || {}).length >= 1
+        && smallMd?.text?.endsWith("\n") ? smallOnlyTree : null;
     }, { timeout: 30000, interval: 150, label: "无大图帖子的 Markdown 文件" });
     assert.deepEqual(Object.keys(smallOnlyTree.directories), ["md"], "没有大图时根目录不应出现空的 pic/ 目录");
     assert.deepEqual(Object.keys(smallOnlyTree.directories.md.files), ["E2E 无大图帖子.md"]);

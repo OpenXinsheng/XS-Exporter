@@ -113,7 +113,7 @@
       <div class="brand-mark" aria-hidden="true">M↓</div>
       <div class="brand-copy">
         <h1>心声 Markdown 导出助手</h1>
-        <div class="version">v2.1.0 · 基于 xinsheng-exporter 的目录版升级</div>
+        <div class="version">v2.1.1 · 基于 xinsheng-exporter 的目录版升级</div>
       </div>
     </div>
     <p class="sub">只导出 Markdown 与图片。沿用原插件的网页抓取和清洗逻辑，文件直接写入你指定的根目录。</p>
@@ -147,13 +147,15 @@
     <div class="layout-card">&lt;根目录&gt;/
 ├─ <b>md/</b>
 │  └─ 帖子标题.md
-└─ <b>pic/</b>
+├─ <b>emoji/</b>                 （仅存在表情时）
+│  └─ emoji-&lt;内容指纹&gt;.gif   （同一表情跨帖子复用）
+└─ <b>pic/</b>                   （仅 &gt;100 KB 大图时）
    └─ 时间戳_随机ID/
-      ├─ 001.jpg   （仅 &gt;100 KB 的图片）
+      ├─ 001.jpg
       └─ 002.png</div>
     <ul class="rules">
-      <li>实际图片字节数 <code>≤100 KB</code>（102,400 字节）：转为 Base64 内嵌到 Markdown，不存文件。</li>
-      <li><code>&gt;100 KB</code>：保存到 <code>pic/</code> 对应帖子子目录，Markdown 用 <code>../pic/…</code> 相对路径引用；没有大图时不创建 <code>pic/</code> 或空帖子目录。</li>
+      <li><b>表情</b>：按内容指纹统一保存到根目录 <code>emoji/</code>，Markdown 用字符等宽的内联图片引用并左右留空格；相同表情跨帖子复用同一文件。</li>
+      <li><b>普通图片</b>：实际字节数 <code>≤100 KB</code>（102,400 字节）以内嵌 data URL 到 Markdown，不存文件；<code>&gt;100 KB</code> 保存到 <code>pic/</code> 对应帖子子目录，Markdown 用 <code>../pic/…</code> 引用。没有大图时不创建 <code>pic/</code> 或空帖子目录。</li>
       <li>只生成 Markdown 与图片文件；不生成 HTML、ZIP 或附件文件，视频仅保留封面。</li>
     </ul>
 

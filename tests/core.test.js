@@ -173,6 +173,10 @@ test("prepare 只创建 md，写入大图时才按需创建 pic 与帖子子目�
     picPath: "pic/1765867512345_abcdef12",
     imageFiles: ["001.png"],
     imageCount: 1,
+    emojiPath: "",
+    emojiFiles: [],
+    newEmojiFiles: [],
+    emojiCount: 0,
   });
   assert.equal(root.directories.get("md").files.get("我的_帖子.md").content, markdown);
   assert.deepEqual(Buffer.from(root.directories.get("pic").directories.get("1765867512345_abcdef12").files.get("001.png").content), Buffer.from(bytes));
@@ -189,6 +193,10 @@ test("没有大图时只写 md，不创建 pic 或空帖子子目录", async () 
     picPath: "",
     imageFiles: [],
     imageCount: 0,
+    emojiPath: "",
+    emojiFiles: [],
+    newEmojiFiles: [],
+    emojiCount: 0,
   });
   assert.deepEqual([...root.directories.keys()], ["md"]);
   assert.equal(root.directories.get("md").files.get("小图帖.md").content, "# 只有小图\n");
@@ -204,6 +212,70 @@ test("已有 pic/ 时，本次没有大图也不会新建空帖子子目录", as
   assert.equal(result.imageCount, 0);
   assert.deepEqual([...pic.directories.keys()], ["old-post"]);
   assert.equal(root.directories.get("md").files.get("无大图.md").content, "# 仅内嵌小图\n");
+});
+
+test("表情按内容指纹统一写入 emoji/，重复引用与跨帖子再次导出自动复用", async () => {
+  const root = new FakeDirectoryHandle();
+  const gifBytes = bytesOfSize(300, [0x47, 0x49, 0x46, 0x38]);
+  const pngBytes = bytesOfSize(500, PNG_HEADER);
+  const registry = core.createMarkdownMediaRegistry("1_aaaaaaaa");
+  const first = core.registerMarkdownEmoji(registry, dataUrl("image/gif", gifBytes));
+  const second = core.registerMarkdownEmoji(registry, dataUrl("image/gif", gifBytes));
+  const png = core.registerMarkdownEmoji(registry, dataUrl("image/png", pngBytes));
+  assert.equal(first.src, second.src);
+  assert.match(first.src, /^\.\.\/emoji\/emoji-[0-9a-f]{32}\.gif$/);
+  assert.match(png.src, /^\.\.\/emoji\/emoji-[0-9a-f]{32}\.png$/);
+  assert.equal(Object.keys(registry.emojiFiles).length, 2);
+  assert.equal(registry.stats.emojiOccurrences, 3);
+  assert.equal(registry.stats.emojiFiles, 2);
+  assert.equal(registry.stats.emojiBytes, 800);
+  assert.equal(registry.stats.inline, 0);
+  assert.equal(Object.keys(registry.files).length, 0);
+  assert.equal(core.registerMarkdownEmoji(registry, "data:image/png;base64,%%%"), null);
+  assert.equal(registry.stats.failed, 1);
+
+  const target = await core.prepareMarkdownExportTarget(root, { baseName: "表情帖", now: 1765867512345, randomHex: () => "aabbccdd" });
+  const result = await core.writeMarkdownExport(target, {
+    markdown: "有表情",
+    mediaFiles: {},
+    emojiFiles: registry.emojiFiles,
+  });
+  assert.equal(result.emojiPath, "emoji");
+  assert.equal(result.emojiCount, 2);
+  assert.deepEqual(result.emojiFiles.slice().sort(), Object.keys(registry.emojiFiles).sort());
+  assert.deepEqual(result.newEmojiFiles.slice().sort(), Object.keys(registry.emojiFiles).sort());
+  assert.equal(result.imageCount, 0);
+  assert.deepEqual([...root.directories.keys()].sort(), ["emoji", "md"]);
+  assert.equal(root.directories.has("pic"), false);
+  assert.deepEqual(Buffer.from(root.directories.get("emoji").files.get(first.fileName).content), Buffer.from(gifBytes));
+  assert.deepEqual(Buffer.from(root.directories.get("emoji").files.get(png.fileName).content), Buffer.from(pngBytes));
+
+  // 另一个帖子使用相同表情字节：文件名仍相同，写入时跳过已存在的公共文件。
+  const registry2 = core.createMarkdownMediaRegistry("2_bbbbbbbb");
+  const again = core.registerMarkdownEmoji(registry2, dataUrl("image/gif", gifBytes));
+  assert.equal(again.fileName, first.fileName);
+  const target2 = await core.prepareMarkdownExportTarget(root, { baseName: "表情帖2", now: 1765867512346, randomHex: () => "ddeeff00" });
+  const result2 = await core.writeMarkdownExport(target2, {
+    markdown: "有表情2",
+    mediaFiles: {},
+    emojiFiles: registry2.emojiFiles,
+  });
+  assert.equal(result2.emojiCount, 1);
+  assert.deepEqual(result2.emojiFiles, [first.fileName]);
+  assert.deepEqual(result2.newEmojiFiles, []);
+  assert.equal(root.directories.get("emoji").files.size, 2);
+  assert.equal(root.directories.get("md").files.size, 2);
+});
+
+test("大于 100 KB 的表情仍进入公共 emoji/ 而不是 pic/，普通大图规则不受影响", () => {
+  const registry = core.createMarkdownMediaRegistry("1_aaaaaaaa");
+  const largeEmoji = core.registerMarkdownEmoji(registry, dataUrl("image/webp", bytesOfSize(110000, [0x52, 0x49, 0x46, 0x46])));
+  assert.match(largeEmoji.src, /^\.\.\/emoji\/emoji-[0-9a-f]{32}\.webp$/);
+  assert.equal(largeEmoji.inline, false);
+  assert.equal(Object.keys(registry.files).length, 0);
+  assert.equal(Object.keys(registry.emojiFiles).length, 1);
+  assert.equal(registry.stats.emojiBytes, 110000);
+  assert.equal(registry.stats.savedFiles, 0);
 });
 
 test("同名 Markdown 自动编号，已占用的帖子目录名被跳过", async () => {
@@ -233,6 +305,7 @@ test("Markdown 写入失败时回滚本次写入的图片、Markdown 与空帖�
   const error = await core.writeMarkdownExport(target, {
     markdown: "# 不会留下",
     mediaFiles: { "001.png": bytesOfSize(110000), "002.jpg": bytesOfSize(120000) },
+    emojiFiles: { "emoji-0123456789abcdef0123456789abcdef.png": bytesOfSize(200) },
   }).then(() => null, (caught) => caught);
   assert.ok(error);
   assert.match(error.message, /模拟关闭失败/);
@@ -241,6 +314,30 @@ test("Markdown 写入失败时回滚本次写入的图片、Markdown 与空帖�
     files: {},
     directories: { md: { files: {}, directories: {} } },
   });
+});
+
+test("回滚只删除本次新建的表情文件，已有共用表情不受影响", async () => {
+  const root = new FakeDirectoryHandle();
+  const emoji = await root.getDirectoryHandle("emoji", { create: true });
+  const existingName = "emoji-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.gif";
+  const existingFile = await emoji.getFileHandle(existingName, { create: true });
+  const existingBytes = bytesOfSize(111, [0x47, 0x49, 0x46, 0x38]);
+  existingFile.content = Buffer.from(existingBytes);
+  const newName = "emoji-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.gif";
+  root.hooks.onGetFile = (directory, file) => {
+    if (directory.name === "md" && file.name.endsWith(".md")) file.failClose = true;
+  };
+  const target = await core.prepareMarkdownExportTarget(root, { baseName: "表情回滚", now: 1765867512345, randomHex: () => "cafebabe" });
+  const error = await core.writeMarkdownExport(target, {
+    markdown: "# 不保留",
+    mediaFiles: {},
+    emojiFiles: { [existingName]: existingBytes, [newName]: bytesOfSize(222, [0x47, 0x49, 0x46, 0x38]) },
+  }).then(() => null, (caught) => caught);
+  assert.ok(error);
+  assert.deepEqual(error.cleanupErrors, []);
+  assert.equal(root.directories.get("md").files.size, 0);
+  assert.deepEqual([...emoji.files.keys()], [existingName]);
+  assert.deepEqual(Buffer.from(emoji.files.get(existingName).content), Buffer.from(existingBytes));
 });
 
 test("第二张图片写入失败时第一张图片也不会残留", async () => {
@@ -281,7 +378,7 @@ test("回滚过程中清理失败会记录 cleanupErrors，并保留原始错误
   assert.equal(root.directories.get("pic").directories.get("1765867512345_00000001").files.has("001.png"), true);
 });
 
-test("根目录 md/pic 被同名文件占用时给出明确错误", async () => {
+test("根目录 md/pic/emoji 被同名文件占用时给出明确错误", async () => {
   const root = new FakeDirectoryHandle();
   root.files.set("md", new FakeFileHandle("md", root));
   await assert.rejects(
@@ -295,6 +392,13 @@ test("根目录 md/pic 被同名文件占用时给出明确错误", async () => 
   await assert.rejects(
     core.prepareMarkdownExportTarget(root2, { baseName: "布局冲突", now: 1765867512345, randomHex: () => "12345678" }),
     (error) => error.code === "LAYOUT_PATH_BLOCKED" && /“pic”已被同名文件占用/.test(error.message)
+  );
+
+  const root3 = new FakeDirectoryHandle();
+  root3.files.set("emoji", new FakeFileHandle("emoji", root3));
+  await assert.rejects(
+    core.prepareMarkdownExportTarget(root3, { baseName: "布局冲突", now: 1765867512345, randomHex: () => "12345678" }),
+    (error) => error.code === "LAYOUT_PATH_BLOCKED" && /“emoji”已被同名文件占用/.test(error.message)
   );
 });
 

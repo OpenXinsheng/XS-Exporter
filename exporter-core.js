@@ -7,6 +7,7 @@
   const IMAGE_INLINE_LIMIT_BYTES = IMAGE_INLINE_LIMIT_KB * 1024;
   const MD_DIR_NAME = "md";
   const PIC_DIR_NAME = "pic";
+  const EMOJI_DIR_NAME = "emoji";
 
   const MIME_EXTENSIONS = Object.freeze({
     "image/jpeg": "jpg",
@@ -91,7 +92,9 @@
     return {
       postFolderName: folder,
       files: Object.create(null),
+      emojiFiles: Object.create(null),
       byDataUrl: new Map(),
+      emojiByName: new Map(),
       nextIndex: 0,
       stats: {
         inline: 0,
@@ -100,6 +103,9 @@
         savedFiles: 0,
         savedBytes: 0,
         failed: 0,
+        emojiOccurrences: 0,
+        emojiFiles: 0,
+        emojiBytes: 0,
       },
     };
   }
@@ -138,6 +144,58 @@
     registry.byDataUrl.set(source, entry);
     registry.stats.savedFiles += 1;
     registry.stats.savedBytes += parsed.bytes.length;
+    return entry;
+  }
+
+  // 表情公共文件名的内容指纹（非加密用途）。相同字节总是得到相同文件名，
+  // 从而让同一个表情在不同帖子间复用 emoji/ 下的同一份文件。
+  function emojiContentFingerprint(bytes) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    let h3 = 0x85ebca6b;
+    let h4 = 0xc2b2ae35;
+    for (let index = 0; index < bytes.length; index++) {
+      const byte = bytes[index];
+      h1 = Math.imul(h1 ^ byte, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ byte, 0x85ebca6b) >>> 0;
+      h3 = Math.imul(h3 ^ byte, 0xc2b2ae35) >>> 0;
+      h4 = Math.imul(h4 ^ byte, 0x27d4eb2f) >>> 0;
+    }
+    h1 = Math.imul(h1 ^ bytes.length, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ bytes.length, 0x85ebca6b) >>> 0;
+    h3 = Math.imul(h3 ^ bytes.length, 0xc2b2ae35) >>> 0;
+    h4 = Math.imul(h4 ^ bytes.length, 0x27d4eb2f) >>> 0;
+    return [h1, h2, h3, h4].map((value) => (value >>> 0).toString(16).padStart(8, "0")).join("");
+  }
+
+  // 所有表情（不论原始大小）都放入根目录 emoji/，按内容指纹命名。
+  // 同一帖子内重复出现只登记一份文件；跨帖子复用由 writeMarkdownExport 跳过已存在文件。
+  function registerMarkdownEmoji(registry, dataUrl) {
+    if (!registry || typeof registry !== "object" || !registry.emojiFiles || !registry.stats) {
+      throw new TypeError("无效的 Markdown 图片登记器");
+    }
+    const source = typeof dataUrl === "string" ? dataUrl : "";
+    const parsed = source.startsWith("data:") ? parseDataUrl(source) : null;
+    const imageMime = parsed ? normalizeImageMime(parsed.mime) : "";
+    if (!parsed || !imageMime) {
+      registry.stats.failed += 1;
+      return null;
+    }
+    registry.stats.emojiOccurrences += 1;
+    const fileName = `emoji-${emojiContentFingerprint(parsed.bytes)}.${extensionForMime(imageMime)}`;
+    const existing = registry.emojiByName.get(fileName);
+    if (existing) return existing;
+    const entry = {
+      inline: false,
+      emoji: true,
+      src: `../${EMOJI_DIR_NAME}/${fileName}`,
+      fileName,
+      bytes: parsed.bytes.length,
+    };
+    registry.emojiFiles[fileName] = parsed.bytes;
+    registry.emojiByName.set(fileName, entry);
+    registry.stats.emojiFiles += 1;
+    registry.stats.emojiBytes += parsed.bytes.length;
     return entry;
   }
 
@@ -337,7 +395,9 @@
         if (image.getAttribute("data-xs-markdown-asset") === "done") continue;
         const src = image.getAttribute("src") || "";
         const emoji = isEmojiImage(image);
-        const media = registerMarkdownImage(registry, src);
+        const media = emoji
+          ? registerMarkdownEmoji(registry, src)
+          : registerMarkdownImage(registry, src);
         if (media) {
           image.setAttribute("src", media.src);
           image.removeAttribute("srcset");
@@ -356,7 +416,15 @@
       const service = options.createTurndownService();
       service.addRule("xinshengInlineEmoji", {
         filter: (node) => node.nodeName === "IMG" && node.getAttribute("data-xs-markdown-emoji") === "1",
-        replacement: (_content, node) => markdownEmojiImage(node.getAttribute("src") || "", node.getAttribute("alt") || ""),
+        replacement: (_content, node) => {
+          const previous = node.previousSibling;
+          const next = node.nextSibling;
+          const hasSpaceBefore = previous?.nodeType === 3 && /\s$/.test(previous.nodeValue || "");
+          const hasSpaceAfter = next?.nodeType === 3 && /^\s/.test(next.nodeValue || "");
+          const imageHtml = markdownEmojiImage(node.getAttribute("src") || "", node.getAttribute("alt") || "");
+          // 表情左右各保留一个空格，避免紧贴汉字或标点。
+          return `${hasSpaceBefore ? "" : " "}${imageHtml}${hasSpaceAfter ? "" : " "}`;
+        },
       });
       // 传 DOM 节点而不是 HTML 字符串：Turndown 会 cloneNode 后处理，
       // 不会通过 DOMParser 重新解析而触发对 ../pic/... 的无效网络请求。
@@ -365,12 +433,11 @@
     }
 
     function renderCommentNode(comment, depth = 0, context = {}) {
-      const indent = "    ".repeat(depth);
       const isTopLevel = depth === 0;
       const metaParts = [];
-      if (isTopLevel && comment?.isPinned) metaParts.push("📌 置顶");
+      if (isTopLevel && comment?.isPinned) metaParts.push("置顶");
       const author = compactMetaText(comment?.author) || "匿名用户";
-      metaParts.push(`**${escapeMarkdownInline(author)}**`);
+      metaParts.push(escapeMarkdownInline(author));
       if (isTopLevel) {
         const floor = compactMetaText(comment?.floor) || `${(context.index ?? 0) + 1}楼`;
         metaParts.push(floor);
@@ -378,25 +445,31 @@
       const time = compactMetaText(comment?.time);
       if (time) metaParts.push(time);
       const likeCount = compactMetaText(comment?.likeCount);
-      if (hasDisplayCount(likeCount)) metaParts.push(`👍 ${likeCount}`);
+      if (hasDisplayCount(likeCount)) metaParts.push(`点赞 ${likeCount}`);
       const dislikeCount = compactMetaText(comment?.dislikeCount);
-      if (hasDisplayCount(dislikeCount)) metaParts.push(`👎 ${dislikeCount}`);
+      if (hasDisplayCount(dislikeCount)) metaParts.push(`点踩 ${dislikeCount}`);
       const replyCount = compactMetaText(comment?.replyCount);
       if (hasDisplayCount(replyCount)) metaParts.push(`回复 ${replyCount}`);
 
       const bodyParts = [offlineHtmlToMarkdown(comment?.contentHtml) || "（内容为空）"];
       const attachmentText = markdownAttachments(comment?.attachments, options.mergeAttachments);
       if (attachmentText) bodyParts.push(attachmentText);
-      const bodyIndent = `${indent}    `;
-      const nodeLines = [`${indent}- ${metaParts.join(" · ")}`, ""];
-      nodeLines.push(...bodyParts.join("\n\n").split("\n").map((line) => (line ? `${bodyIndent}${line}` : "")));
-
+      // 元信息与正文之间用 Markdown 硬换行，不空行：它们同属一个段落，
+      // 避免“姓名/时间 → 正文”的间距明显大于正文到下一段/下一条回复。
+      const ownMarkdown = `${metaParts.join(" · ")}  \n${bodyParts.join("\n\n")}`;
+      const prefix = "> ".repeat(depth);
+      const blankPrefix = prefix.trimEnd();
+      const ownBlock = depth
+        ? ownMarkdown.split("\n").map((line) => (line ? `${prefix}${line}` : blankPrefix)).join("\n")
+        : ownMarkdown;
+      let block = ownBlock;
       const children = Array.isArray(comment?.childComments) ? comment.childComments : [];
       if (children.length) {
-        nodeLines.push("");
-        nodeLines.push(children.map((child) => renderCommentNode(child, depth + 1)).join("\n\n"));
+        // 子回复用引用块缩进（不再生成列表圆点或标题），回复的回复继续嵌套引用块。
+        const childSeparator = depth ? `\n${blankPrefix}\n` : "\n\n";
+        block += childSeparator + children.map((child) => renderCommentNode(child, depth + 1)).join(childSeparator);
       }
-      return nodeLines.join("\n");
+      return block;
     }
 
     const lines = [`# ${escapeMarkdownInline(post.title || "心声帖子导出")}`, ""];
@@ -438,6 +511,7 @@
       postFolderName,
       markdown,
       mediaFiles: registry.files,
+      emojiFiles: registry.emojiFiles,
       stats: { ...registry.stats },
     };
   }
@@ -536,10 +610,12 @@
     const mdDirectory = await getOrCreateLayoutDirectory(rootHandle, MD_DIR_NAME);
     // pic/ 只在确实需要落盘大图时才创建，这里仅检查它是否已经存在或是被同名文件占用。
     const picDirectory = await getOptionalLayoutDirectory(rootHandle, PIC_DIR_NAME);
+    // emoji/ 也是按需创建；这里只读取已有目录并提前发现同名文件冲突。
+    const emojiDirectory = await getOptionalLayoutDirectory(rootHandle, EMOJI_DIR_NAME);
     const desiredName = buildMarkdownFilename(options.baseName || "心声帖子");
     const mdFilename = await resolveUniqueMarkdownFilename(mdDirectory, desiredName);
     const postFolderName = await createUniquePostFolderName(picDirectory, options);
-    return { rootHandle, mdDirectory, picDirectory, mdFilename, postFolderName };
+    return { rootHandle, mdDirectory, picDirectory, emojiDirectory, mdFilename, postFolderName };
   }
 
   function toWritableBytes(value) {
@@ -574,12 +650,17 @@
     if (typeof payload.markdown !== "string") throw new TypeError("Markdown 内容必须是字符串");
     const mediaFiles = payload.mediaFiles || {};
     const fileNames = Object.keys(mediaFiles).map(assertSafeAssetName);
+    const emojiFiles = payload.emojiFiles || {};
+    const emojiFileNames = Object.keys(emojiFiles).map(assertSafeAssetName);
 
     let postDirectory = null;
     let picDirectory = target.picDirectory || null;
     let picRootCreated = false;
+    let emojiDirectory = target.emojiDirectory || null;
+    let emojiRootCreated = false;
     let mdFileCreated = false;
     const writtenImages = [];
+    const writtenEmojiFiles = [];
     try {
       // 没有 >100 KB 大图时不接触 pic/，更不为该帖创建空子目录。
       if (fileNames.length) {
@@ -592,6 +673,25 @@
           // 文件句柄一旦创建就记入回滚清单：即使第一段写入失败，空文件也要被清掉，
           // 否则帖子子目录会因残留的失败文件而无法删除。
           await writeFileViaHandle(postDirectory, fileName, toWritableBytes(mediaFiles[fileName]), () => writtenImages.push(fileName));
+        }
+      }
+      // 表情统一写入根目录 emoji/。按内容指纹命名：
+      // 同一导出内已去重；跨帖子若文件已存在则直接复用，不覆盖也不重复写入。
+      if (emojiFileNames.length) {
+        if (!emojiDirectory) {
+          emojiDirectory = await getOrCreateLayoutDirectory(target.rootHandle, EMOJI_DIR_NAME);
+          emojiRootCreated = true;
+        }
+        for (const fileName of emojiFileNames) {
+          let alreadyExists = false;
+          try {
+            await emojiDirectory.getFileHandle(fileName);
+            alreadyExists = true;
+          } catch (lookupError) {
+            if (!isNotFoundError(lookupError)) throw lookupError;
+          }
+          if (alreadyExists) continue;
+          await writeFileViaHandle(emojiDirectory, fileName, toWritableBytes(emojiFiles[fileName]), () => writtenEmojiFiles.push(fileName));
         }
       }
       const fileHandle = await target.mdDirectory.getFileHandle(mdFilename, { create: true });
@@ -637,6 +737,27 @@
           }
         }
       }
+      // 如果 pic/ 是本次才创建的，但帖子子目录都还没建立成功，也一并回滚空的 pic/。
+      if (!postDirectory && picRootCreated) {
+        try { await target.rootHandle.removeEntry(PIC_DIR_NAME); } catch (cleanupError) {
+          if (!isNotFoundError(cleanupError)) cleanupErrors.push(cleanupError);
+        }
+      }
+      let allEmojiRemoved = true;
+      for (const fileName of writtenEmojiFiles) {
+        try { await emojiDirectory.removeEntry(fileName); } catch (cleanupError) {
+          if (!isNotFoundError(cleanupError)) {
+            cleanupErrors.push(cleanupError);
+            allEmojiRemoved = false;
+          }
+        }
+      }
+      // 只清理本次新建的表情文件；已存在的共用表情文件永远不在回滚范围内。
+      if (allEmojiRemoved && emojiRootCreated) {
+        try { await target.rootHandle.removeEntry(EMOJI_DIR_NAME); } catch (cleanupError) {
+          if (!isNotFoundError(cleanupError)) cleanupErrors.push(cleanupError);
+        }
+      }
       if (error && typeof error === "object") error.cleanupErrors = cleanupErrors;
       throw error;
     }
@@ -649,6 +770,10 @@
       picPath: createdPic ? `${PIC_DIR_NAME}/${postFolderName}` : "",
       imageFiles: writtenImages.slice(),
       imageCount: writtenImages.length,
+      emojiPath: emojiFileNames.length ? EMOJI_DIR_NAME : "",
+      emojiFiles: emojiFileNames.slice(),
+      newEmojiFiles: writtenEmojiFiles.slice(),
+      emojiCount: emojiFileNames.length,
     };
   }
 
@@ -657,10 +782,12 @@
     IMAGE_INLINE_LIMIT_BYTES,
     MD_DIR_NAME,
     PIC_DIR_NAME,
+    EMOJI_DIR_NAME,
     parseDataUrl,
     extensionForMime,
     createMarkdownMediaRegistry,
     registerMarkdownImage,
+    registerMarkdownEmoji,
     buildMarkdown,
     sanitizeMarkdownBaseName,
     buildMarkdownFilename,

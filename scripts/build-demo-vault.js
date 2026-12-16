@@ -3,7 +3,8 @@
 // 生成一个可直接用 Obsidian 打开的本地示例库，用来肉眼检查：
 // - md/ 下的标准 Markdown 图片语法
 // - pic/<时间戳_随机ID>/ 下的相对路径图片
-// - ≤100 KB 的 Base64 内联图片
+// - ≤100 KB 的普通图片 Base64 内联
+// - 公共 emoji/ 目录下的内容指纹表情文件
 // 示例图片来自 tests/fixtures，仅用于展示，不是真实心声帖子数据。
 
 const fs = require("node:fs");
@@ -93,7 +94,7 @@ const data = {
       likeCount: "3",
       dislikeCount: "0",
       replyCount: "1",
-      contentHtml: `<p>评论区里的表情也内嵌：<img src="${small}" data-class="editor-emoji-insert" alt="微笑"></p>`,
+      contentHtml: `<p>评论区的表情统一存入公共 emoji/ 目录：<img src="${small}" data-class="editor-emoji-insert" alt="微笑"></p>`,
       attachments: [],
       childComments: [
         {
@@ -119,10 +120,14 @@ const built = core.buildMarkdown(data, {
 fs.rmSync(VAULT, { recursive: true, force: true });
 fs.mkdirSync(path.join(VAULT, "md"), { recursive: true });
 fs.mkdirSync(path.join(VAULT, "pic", FOLDER), { recursive: true });
+if (built.stats.emojiFiles > 0) fs.mkdirSync(path.join(VAULT, "emoji"), { recursive: true });
 fs.writeFileSync(path.join(VAULT, "md", built.filename), built.markdown, "utf8");
 for (const [name, bytes] of Object.entries(built.mediaFiles)) {
   fs.writeFileSync(path.join(VAULT, "pic", FOLDER, name), bytes);
 }
+for (const [name, bytes] of Object.entries(built.emojiFiles)) {
+  fs.writeFileSync(path.join(VAULT, "emoji", name), bytes);
+}
 console.log(`示例库：${VAULT}`);
 console.log(`Markdown：md/${built.filename}`);
-console.log(`内嵌小图 ${built.stats.inline} 处；保存大图 ${built.stats.savedFiles} 张：${Object.keys(built.mediaFiles).join("、")}`);
+console.log(`内嵌普通小图 ${built.stats.inline} 处；公共表情 ${built.stats.emojiFiles} 个；保存大图 ${built.stats.savedFiles} 张：${Object.keys(built.mediaFiles).join("、")}`);

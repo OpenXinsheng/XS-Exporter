@@ -119,7 +119,7 @@ function makeRichData() {
         likeCount: "3",
         dislikeCount: "0",
         replyCount: "1",
-        contentHtml: `<p>评论 <img src="${SMALL_GIF}" alt="微笑" data-class="editor-emoji-insert" data-emoji-type="1"></p>`,
+        contentHtml: `<p>评论<img src="${SMALL_GIF}" alt="微笑" data-class="editor-emoji-insert" data-emoji-type="1">后面</p>`,
         attachments: [{ id: "a1", filename: "评论附件.txt" }],
         childComments: [
           {
@@ -157,13 +157,22 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   assert.equal(result.filename, "升级版 测试.md");
   assert.equal(result.postFolderName, FOLDER);
   assert.deepEqual(Object.keys(result.mediaFiles), ["001.jpg", "002.png", "003.webp"]);
+  const emojiNames = Object.keys(result.emojiFiles);
+  assert.equal(emojiNames.length, 1);
+  assert.match(emojiNames[0], /^emoji-[0-9a-f]{32}\.gif$/);
+  const emojiSrc = `../emoji/${emojiNames[0]}`;
+  const emojiHtml = expectedEmojiHtml(emojiSrc, "微笑");
+  assert.deepEqual(Buffer.from(result.emojiFiles[emojiNames[0]]), Buffer.from(bytesOfSize(300, GIF_HEADER)));
   assert.deepEqual(result.stats, {
-    inline: 2,
-    inlineBytes: 700,
+    inline: 1,
+    inlineBytes: 400,
     savedOccurrences: 4,
     savedFiles: 3,
     savedBytes: 120000 + 110000 + 105000,
     failed: 0,
+    emojiOccurrences: 1,
+    emojiFiles: 1,
+    emojiBytes: 300,
   });
 
   const md = result.markdown;
@@ -177,8 +186,10 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
 
   // 普通小图：标准 Markdown 图片 + canonical base64，不写文件。
   assert.ok(md.includes(`![小表情](${SMALL_PNG})`));
-  // 表情：内联 HTML 图片，宽高 1em，回退 16px，与正文字符同宽；不写文件。
-  assert.ok(md.includes(expectedEmojiHtml(SMALL_GIF, "微笑")));
+  // 表情：统一存到公共 emoji/，以内容指纹命名；内联 HTML 宽高 1em，并自动在左右补空格。
+  assert.ok(md.includes(`评论 ${emojiHtml} 后面`));
+  assert.match(md, /评论 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.gif" alt="微笑"/);
+  assert.equal(md.includes("data:image/gif"), false);
   assert.equal(md.includes(`![微笑](${SMALL_GIF})`), false);
   assert.equal(result.mediaFiles["001.png"], undefined);
   assert.equal(result.mediaFiles["002.gif"], undefined);
@@ -214,19 +225,27 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   assert.ok(md.includes("- 评论附件\\.txt"));
   assert.equal(md.includes("压缩包"), false);
 
-  // 评论改为紧凑列表：用户名、楼层、时间、点赞和回复数在同一行，不再堆叠标题。
-  assert.ok(md.includes('- 📌 置顶 · **李四** · 2楼 · 2026-12-16 11:00 · 👍 3 · 回复 1'));
-  assert.ok(md.includes('    - **王五** · 2026-12-16 11:05 · 👍 1'));
-  assert.ok(md.includes('        - **赵六** · 2026-12-16 11:06'));
-  assert.ok(md.includes('        回复的回复也要缩进显示。'));
+  // 回帖不再使用列表圆点和粗体用户名；点赞/点踩用文字计数，元信息与正文用硬换行紧邻。
+  assert.ok(md.includes('置顶 · 李四 · 2楼 · 2026-12-16 11:00 · 点赞 3 · 回复 1  \n评论 <img src="../emoji/'));
+  assert.ok(md.includes('> 王五 · 2026-12-16 11:05 · 点赞 1  \n> 楼中楼\n>\n> ![楼中楼大图]'));
+  assert.ok(md.includes('> > 赵六 · 2026-12-16 11:06  \n> > 回复的回复也要缩进显示。'));
+  assert.equal(md.includes("**李四**"), false);
+  assert.equal(md.includes("**王五**"), false);
+  assert.equal(md.includes("**赵六**"), false);
+  assert.equal(md.includes("👍"), false);
+  assert.equal(md.includes("👎"), false);
+  assert.equal(md.includes("- 置顶"), false);
+  assert.equal(md.includes("- 李四"), false);
+  assert.equal(md.includes("    - **王五**"), false);
   assert.equal(md.includes("### 置顶"), false);
   assert.equal(md.includes("#### 回复"), false);
   assert.equal(md.includes("> **时间：**"), false);
   assert.equal(md.includes("> **回帖：**"), false);
   assert.ok(md.endsWith("\n"));
   assert.equal(md.endsWith("---\n"), false);
-  // 楼中楼正文比父评论多缩进 4 个空格，形成 Markdown 嵌套列表。
-  assert.match(md, /\n    - \*\*王五\*\*[^\n]*\n\n        楼中楼\n\n        !\[楼中楼大图\]/);
+  // 回复用引用块缩进，回复的回复再嵌套一层引用块。
+  assert.match(md, /\n> 王五 · [^\n]+  \n> 楼中楼\n>\n> !\[楼中楼大图\]/);
+  assert.match(md, /\n> > 赵六 · [^\n]+  \n> > 回复的回复也要缩进显示。/);
 
   // 所有保存图片的链接从 md/ 出发解析后，都落在 pic/<帖子子目录>/ 且在文件清单中。
   const relativeSources = Array.from(md.matchAll(/!\[[^\]]*\]\((\.\.\/pic\/[^)]+)\)/g), (match) => match[1]);
@@ -237,6 +256,13 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
     assert.equal(resolved, `pic/${FOLDER}/${path.posix.basename(relative)}`);
     assert.ok(result.mediaFiles[path.posix.basename(relative)] instanceof Uint8Array);
   }
+
+  // 表情相对路径从 md/ 出发解析后落在根目录 emoji/ 的公共表情文件上。
+  const emojiSources = Array.from(md.matchAll(/<img src="(\.\.\/emoji\/[^"]+)"/g), (match) => match[1]);
+  assert.deepEqual([...new Set(emojiSources)], [emojiSrc]);
+  const resolvedEmoji = path.posix.normalize(path.posix.join("md", emojiSrc));
+  assert.equal(resolvedEmoji, `emoji/${emojiNames[0]}`);
+  assert.ok(result.emojiFiles[emojiNames[0]] instanceof Uint8Array);
 });
 
 test("小图 Base64 只来自 data:image，Markdown 中内嵌数量正确", () => {
@@ -253,8 +279,10 @@ test("小图 Base64 只来自 data:image，Markdown 中内嵌数量正确", () =
     const parsed = core.parseDataUrl(src);
     assert.ok(parsed.bytes.length <= core.IMAGE_INLINE_LIMIT_BYTES);
   }
-  assert.equal(result.markdown.includes(`<img src="${SMALL_GIF}" alt="微笑" width="16" height="16"`), true);
-  assert.equal(result.markdown.match(/data:image\//g).length, 2);
+  const emojiName = Object.keys(result.emojiFiles)[0];
+  assert.equal(result.markdown.includes(`<img src="../emoji/${emojiName}" alt="微笑" width="16" height="16"`), true);
+  assert.equal(result.markdown.includes(`<img src="${SMALL_GIF}"`), false);
+  assert.equal(result.markdown.match(/data:image\//g).length, 1);
 });
 
 test("无大图时不产生任何图片文件；远程失败与坏 data URL 保留原插件的失败提示", () => {

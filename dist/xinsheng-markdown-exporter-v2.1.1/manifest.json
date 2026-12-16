@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "心声 Markdown 导出助手",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "心声帖子导出助手的 Markdown 专用升级版：自定义根目录，md/ 存 Markdown，pic/ 按帖子存大图，小图 Base64 内嵌。",
   "icons": {
     "16": "icons/icon16.png",

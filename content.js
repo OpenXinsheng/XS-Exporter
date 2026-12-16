@@ -378,7 +378,7 @@
     panel.className = "xs-exporter-progress";
     panel.innerHTML = `
       <div class="xs-prog-title"></div>
-      <div class="xs-prog-note">只导出 Markdown。没有 &gt;100 KB 大图时不创建 pic/ 或空帖子目录；小图（≤100 KB）直接内嵌进 Markdown。</div>
+      <div class="xs-prog-note">只导出 Markdown。表情按内容去重存入 emoji/ 共用；普通小图（≤100 KB）内嵌；只有 &gt;100 KB 大图才创建 pic/。</div>
       <div class="xs-prog-steps">${STEP_DEFS.map(s => `
         <div class="xs-step" data-id="${s.id}">
           <div class="xs-step-row">
@@ -7609,12 +7609,16 @@
         createTurndownService,
         mergeAttachments: (list) => mergeAttachmentLists(list || []),
       });
-      setStepProgress("generate", built.stats.savedFiles > 0
-        ? `正在写入 Markdown 与 ${built.stats.savedFiles} 张大图…`
-        : "正在写入 Markdown（没有大图，不创建 pic/ 子目录）…", 58);
+      const pendingWrites = [];
+      if (built.stats.savedFiles > 0) pendingWrites.push(`${built.stats.savedFiles} 张大图`);
+      if (built.stats.emojiFiles > 0) pendingWrites.push(`${built.stats.emojiFiles} 个表情（emoji/）`);
+      setStepProgress("generate", pendingWrites.length > 0
+        ? `正在写入 Markdown 与 ${pendingWrites.join("、")}…`
+        : "正在写入 Markdown（没有大图或表情，不创建 pic/、emoji/）…", 58);
       const writeResult = await MarkdownExport.writeMarkdownExport(target, {
         markdown: built.markdown,
         mediaFiles: built.mediaFiles,
+        emojiFiles: built.emojiFiles,
       });
       setStepProgress("generate", `已保存 ${writeResult.mdPath}`, 100);
       if (built.stats.failed > 0) {
@@ -7623,8 +7627,15 @@
       const picSummary = built.stats.savedFiles > 0
         ? `保存 ${built.stats.savedFiles} 张大图至 ${writeResult.picPath}`
         : "没有大图（未创建 pic/ 帖子子目录）";
-      log(`Markdown 已导出：${writeResult.mdPath} · 内嵌 ${built.stats.inline} 张小图 · ${picSummary} · 一级评论 ${comments.length} 条`);
-      setStepDone("generate", `md/${writeResult.mdFilename} · 内嵌 ${built.stats.inline} 张 · 大图 ${built.stats.savedFiles} 张`);
+      const emojiSummary = built.stats.emojiOccurrences > 0
+        ? `${built.stats.emojiOccurrences} 处表情 → emoji/（本次新增 ${writeResult.newEmojiFiles.length} 个，复用 ${built.stats.emojiFiles - writeResult.newEmojiFiles.length} 个）`
+        : "无表情";
+      log(`Markdown 已导出：${writeResult.mdPath} · 内嵌 ${built.stats.inline} 张普通小图 · ${emojiSummary} · ${picSummary} · 一级评论 ${comments.length} 条`);
+      const doneParts = [`md/${writeResult.mdFilename}`];
+      if (built.stats.inline > 0) doneParts.push(`内嵌 ${built.stats.inline} 张`);
+      if (built.stats.savedFiles > 0) doneParts.push(`大图 ${built.stats.savedFiles} 张`);
+      if (built.stats.emojiOccurrences > 0) doneParts.push(`表情 ${built.stats.emojiOccurrences} 处`);
+      setStepDone("generate", doneParts.join(" · "));
       exportSucceeded = true;
     } catch (err) {
       console.error(`[${EXT_ID}] export failed`, err, err?.stack || "");
@@ -7664,7 +7675,7 @@
 
   function exportOptionsSummary(options) {
     const mode = options.exportMode === "compact" ? "精简模式" : "全量模式";
-    return `仅导出 Markdown · ${mode} · 小图（≤100 KB）内嵌，大图才写入 pic/；文件名和模式可在插件图标中修改。`;
+    return `仅导出 Markdown · ${mode} · 表情统一存入 emoji/ 共用；普通小图（≤100 KB）内嵌，大图才写入 pic/；文件名和模式可在插件图标中修改。`;
   }
 
   async function refreshExportSettingsModal() {
@@ -7681,14 +7692,14 @@
       if (status.selected) {
         nameElement.textContent = `保存根目录：${status.name || "已选择目录"}`;
         detailElement.textContent = status.permission === "granted"
-          ? "已获得写入权限。Markdown 始终存入 md/；只有 >100 KB 的大图才在 pic/ 下创建该帖子的独立子目录。请把这个根目录作为 Obsidian 库打开（或让库包含它）。"
+          ? "已获得写入权限。Markdown 始终存入 md/；表情按内容去重保存到 emoji/ 共用；只有 >100 KB 的大图才在 pic/ 下创建该帖子的独立子目录。请把这个根目录作为 Obsidian 库打开（或让库包含它）。"
           : "目录写入权限已失效，请重新授权；未授权前不会导出，也不会改写浏览器默认下载目录。";
         detailElement.classList.toggle("is-error", status.permission !== "granted");
         chooseButton.textContent = status.permission === "granted" ? "更换保存根目录" : "重新授权目录";
         await savePageDirectoryFlags(true, status.name || "");
       } else {
         nameElement.textContent = "尚未选择保存根目录";
-        detailElement.textContent = "请选择一个自定义目录作为根目录（推荐直接选择 Obsidian 库根目录）。导出时会创建 md/，只有存在 >100 KB 大图时才创建 pic/；未选择前不能导出。";
+        detailElement.textContent = "请选择一个自定义目录作为根目录（推荐直接选择 Obsidian 库根目录）。导出时会创建 md/，表情统一放入 emoji/，只有存在 >100 KB 大图时才创建 pic/；未选择前不能导出。";
         detailElement.classList.add("is-error");
         chooseButton.textContent = "选择保存根目录";
       }
@@ -7739,7 +7750,7 @@
             <button type="button" class="xs-export-settings-btn-primary" data-role="choose-directory">选择保存根目录</button>
           </div>
         </div>
-        <p class="xs-export-settings-layout">目录结构：<code>md/帖子标题.md</code> · <code>pic/时间戳_随机ID/图片</code><br>≤100 KB 图片直接内嵌 Markdown；大图以 <code>../pic/…</code> 相对路径引用。</p>
+        <p class="xs-export-settings-layout">目录结构：<code>md/帖子标题.md</code> · <code>emoji/共用表情</code> · <code>pic/时间戳_随机ID/图片</code><br>表情去重存入 emoji/ 并内联显示；普通小图（≤100 KB）内嵌，大图以 <code>../pic/…</code> 引用。</p>
         <p class="xs-export-settings-summary" data-role="options-summary"></p>
         <div class="xs-export-settings-message" role="status"></div>
         <div class="xs-export-settings-footer">
