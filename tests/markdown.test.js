@@ -231,7 +231,7 @@ test("完整 Markdown：正文元信息、所有普通图片落盘、仅表情�
   // 05｜编号楼层：一级评论是有序列表 1./2./3.，子回复和回复的回复继续嵌套有序列表。
   // 不再有粗体用户名、列表圆点或引用块竖线；点赞/点踩用文字计数，元信息与正文硬换行紧邻。
   assert.ok(md.includes('1. 置顶 · 李四 · 2楼 · 2026-12-16 11:00 · 点赞 3 · 回复 1  \n    评论 <img src="../emoji/'));
-  assert.ok(md.includes('    1. 王五 · 2026-12-16 11:05 · 点赞 1  \n        楼中楼\n\n        ![楼中楼大图]'));
+  assert.ok(md.includes('    1. 王五 · 2026-12-16 11:05 · 点赞 1  \n        楼中楼  \n        ![楼中楼大图]'));
   assert.ok(md.includes('        1. 赵六 · 2026-12-16 11:06  \n            回复的回复也要缩进显示。'));
   assert.equal(md.includes("**李四**"), false);
   assert.equal(md.includes("**王五**"), false);
@@ -249,7 +249,7 @@ test("完整 Markdown：正文元信息、所有普通图片落盘、仅表情�
   assert.equal(md.endsWith("---\n"), false);
   // 嵌套层级：3 级有序列表分别缩进 0 / 4 / 8 个空格，正文再缩进 4 个空格。
   assert.match(md, /\n1\. 置顶 · 李四 · [^\n]+  \n    评论 </);
-  assert.match(md, /\n    1\. 王五 · [^\n]+  \n        楼中楼\n\n        !\[楼中楼大图\]/);
+  assert.match(md, /\n    1\. 王五 · [^\n]+  \n        楼中楼  \n        !\[楼中楼大图\]/);
   assert.match(md, /\n        1\. 赵六 · [^\n]+  \n            回复的回复也要缩进显示。/);
   assert.equal(md.includes("> 王五"), false);
   assert.equal(md.includes("> > 赵六"), false);
@@ -442,4 +442,71 @@ test("自定义 md、pic、emoji 目录名会同时反映到 Markdown 相对引�
   assert.equal(result.filename, "自定义目录名.md");
   // md 只是逻辑上的 Markdown 目录名：构建器输出的相对路径仅依赖自定义的图片/表情目录。
   assert.deepEqual(result.stats.savedFiles, 4);
+});
+
+test("仅评论使用紧凑排版：评论内相邻段落改为硬换行，帖子正文仍保留空行，复杂结构不合并", () => {
+  const data = {
+    post: {
+      title: "紧凑评论",
+      contentHtml: "<p>正文第一段。</p><p>正文第二段。</p>",
+    },
+    comments: [
+      {
+        author: "甲",
+        floor: "2楼",
+        time: "2026-12-15 16:22",
+        likeCount: "1",
+        replyCount: "1",
+        contentHtml: `
+          <div class="article-editor mce-content-body">
+            <p>评论第一段，含 <strong>加粗</strong> 与 <a href="https://example.com/a">链接</a>。</p>
+            <p>评论第二段，紧跟第一段。</p>
+            <p>评论第三段。</p>
+            <blockquote><p>引用第一段。</p><p>引用第二段。</p></blockquote>
+            <ul><li>列表项一</li><li>列表项二</li></ul>
+            <p>列表后的独立段落。</p>
+            <h3>评论内小标题</h3>
+            <table><thead><tr><th>名称</th><th>数量</th></tr></thead><tbody><tr><td>甲</td><td>2</td></tr></tbody></table>
+            <pre><code>const x = 1;
+const y = 2;</code></pre>
+          </div>`,
+        attachments: [],
+        childComments: [
+          {
+            author: "乙",
+            time: "2026-12-15 16:30",
+            // 与真实楼中楼 API 返回一致：行内提及/文字后紧跟多个纯文本 <div> 段落，末尾再接 <p>。
+            contentHtml: '<button type="button" class="xs-mention-link">@不**</button> 推荐最近吃过的店，性价比和味道都不错。<div>1、海昌路蜀大侠</div><div>2、海昌路和悦广场附近的惊抓抓老火锅</div><div>蜀大侠、大龙燚、小龙坎这些连锁店也都不错。</div><p>回复最后一段。</p>',
+            attachments: [],
+          },
+        ],
+      },
+    ],
+  };
+  const result = core.buildMarkdown(data, {
+    baseName: "紧凑评论",
+    postFolderName: FOLDER,
+    document: dom.window.document,
+    createTurndownService,
+  });
+  const md = result.markdown;
+
+  // 帖子正文不在此次调整范围内：仍按原始段落保留空行。
+  assert.ok(md.includes("正文第一段。\n\n正文第二段。"), "帖子正文应继续保留原始段落空行");
+  // 一级评论：相邻原始段落改为 Markdown 硬换行（行尾两个空格），中间不再有空行。
+  assert.ok(md.includes("评论第一段，含 **加粗** 与 [链接](https://example.com/a)。  \n    评论第二段，紧跟第一段。  \n    评论第三段。"), "一级评论相邻段落应以硬换行紧凑连接");
+  assert.equal(md.includes("评论第一段，含 **加粗** 与 [链接](https://example.com/a)。\n\n    评论第二段"), false, "评论段落之间不应再有空行");
+  // 楼中楼同样使用紧凑排版，并保持嵌套缩进。
+  assert.ok(md.includes("    1. 乙 · 2026-12-15 16:30  \n        @不\\*\\* 推荐最近吃过的店，性价比和味道都不错。  \n        1、海昌路蜀大侠  \n        2、海昌路和悦广场附近的惊抓抓老火锅  \n        蜀大侠、大龙燚、小龙坎这些连锁店也都不错。  \n        回复最后一段。"), "楼中楼的行内文字、纯文本 div 段落与 p 段落都应以硬换行紧凑连接");
+  assert.equal(md.includes("不错。\n\n        蜀大侠"), false);
+  assert.equal(md.includes("不错。\n\n        1、"), false);
+  // 复杂结构保持原样：引用块、无序列表、标题、表格、围栏代码块均不因紧凑排版被并入普通段落。
+  assert.ok(md.includes("> 引用第一段。\n    > \n    > 引用第二段。"), "引用块保持原有的引用内分段");
+  assert.match(md, /- {3}列表项一\n    - {3}列表项二/);
+  assert.ok(md.includes("列表后的独立段落。"));
+  assert.ok(md.includes("### 评论内小标题"));
+  assert.ok(md.includes("| 名称 | 数量 |") && md.includes("| 甲 | 2 |"));
+  assert.ok(md.includes("```\n    const x = 1;\n    const y = 2;\n    ```"));
+  // 不同评论之间仍保留正常间距。
+  assert.ok(md.includes("评论第三段。\n\n    > 引用第一段。"));
 });

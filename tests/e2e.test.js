@@ -135,7 +135,7 @@ function buildApiData(port, timestamps) {
         likeCount: 0,
         dislikeCount: 0,
         replyCount: 0,
-        content: "第二条评论 [emoji:smile]",
+        content: "<p>第二条评论 [emoji:smile]</p><p>评论内的第二段。</p>",
         images: [],
         videos: [],
         commentReplyList: {
@@ -398,7 +398,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
       const manifest = chrome.runtime.getManifest();
       return { version: manifest.version, action: manifest.action, scripts: manifest.content_scripts.flatMap((entry) => [...(entry.js || []), ...(entry.css || [])]) };
     });
-    assert.equal(manifestInfo.version, "3.0.0");
+    assert.equal(manifestInfo.version, "3.0.1");
     assert.equal(manifestInfo.action.default_popup, undefined, "工具栏图标不再使用 popup，改为打开页内设置面板");
     assert.equal(manifestInfo.scripts.some((name) => /fflate|popup\./.test(name)), false, "安装运行文件不再包含已删除的压缩库和弹窗脚本");
     await serviceWorker.evaluate((settings) => new Promise((resolve, reject) => {
@@ -510,7 +510,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     assert.match(await modal.locator("[data-role=\"directory-detail\"]").textContent(), /已获得写入权限/);
     assert.equal(await modal.locator("[data-role=\"choose-directory\"]").textContent(), "更换保存根目录");
     assert.match(await modal.locator(".xs-settings-title").textContent(), /心声 Markdown 导出助手/);
-    assert.match(await modal.locator(".xs-settings-version").textContent(), /^v3\.0\.0 ·/);
+    assert.match(await modal.locator(".xs-settings-version").textContent(), /^v3\.0\.1 ·/);
     const modalText = await modal.textContent();
     for (const keyword of ["功能介绍", "保存目录", "命名设置", "Markdown 文件名模板", "自定义目录名", "输出结构与图片规则", "使用方法", "抓取说明", "意见建议讨论请到", FEEDBACK_URL, "鸣谢", "fork 自原作者", "buggg-hfc/xinsheng-exporter"]) {
       assert.ok(modalText.includes(keyword), `完整设置页应包含：${keyword}`);
@@ -533,7 +533,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     assert.match(rulesText, /没有普通图片时不创建图片目录/);
     assert.equal(await modal.locator("[data-role=\"close-settings\"]").count(), 1);
     if (SCREENSHOT_DIR) {
-      await page.locator("#xs-post-exporter-settings .xs-settings-dialog").screenshot({ path: path.join(SCREENSHOT_DIR, "settings-overview.png") });
+      await page.locator("#xs-post-exporter-settings .xs-settings-dialog").screenshot({ path: path.join(SCREENSHOT_DIR, "settings-overview.png"), timeout: 15000, animations: "disabled" });
     }
     await modal.locator("[data-role=\"close-settings\"]").click();
     await modal.waitFor({ state: "hidden" });
@@ -611,7 +611,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     await waitUntil(async () => (await page.evaluate(() => getComputedStyle(document.querySelector("#xs-post-exporter-root .xs-export-icon-check")).opacity)) === "1", { timeout: 1500, interval: 50, label: "完成后 ✓ 显示" });
     await waitUntil(async () => (await page.evaluate(() => getComputedStyle(document.querySelector("#xs-post-exporter-root .xs-export-icon-download")).opacity)) === "0", { timeout: 1000, interval: 50, label: "完成后隐藏下载图标" });
     if (SCREENSHOT_DIR) {
-      await page.locator("#xs-post-exporter-root").screenshot({ path: path.join(SCREENSHOT_DIR, "button-success.png"), omitBackground: true });
+      await page.locator("#xs-post-exporter-root").screenshot({ path: path.join(SCREENSHOT_DIR, "button-success.png"), omitBackground: true, timeout: 15000, animations: "disabled" });
     }
     const probe = await page.evaluate(() => {
       const value = window.__xsProbe;
@@ -692,7 +692,8 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     assert.match(firstMarkdown, /^1\. 置顶 · 评论者乙 · 2楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 点赞 5 · 回复 1  \n    一级评论来了 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑" width="16" height="16" style="width:1em;height:1em;max-width:none;vertical-align:-0\.15em;display:inline-block;" \/> \*\*重点\*\*$/m);
     assert.match(firstMarkdown, /^    1\. 回复者丙 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 点赞 1  \n        楼中楼回复 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
     assert.match(firstMarkdown, /^2\. 置顶 · 页面独有用户 · 1楼 · 2026-12-15 09:00  \n    只在页面出现的置顶评论$/m, "只在页面 DOM 出现的置顶评论必须被对账补回");
-    assert.match(firstMarkdown, /^3\. 评论者丁 · 3楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}  \n    第二条评论 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
+    assert.match(firstMarkdown, /^3\. 评论者丁 · 3楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}  \n    第二条评论 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"[^\n]*\/>  \n    评论内的第二段。$/m, "评论内相邻段落应使用硬换行紧凑排版");
+    assert.equal(firstMarkdown.includes("第二条评论") && firstMarkdown.includes("\n\n    评论内的第二段。"), false, "评论内部段落之间不应再有空行");
     assert.equal(firstMarkdown.includes("**评论者乙**"), false);
     assert.equal(firstMarkdown.includes("**回复者丙**"), false);
     assert.equal(firstMarkdown.includes("👍"), false);
@@ -755,7 +756,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     await waitUntil(async () => sameDirectoryNames((await storageGet(serviceWorker, "directoryNames")).directoryNames, customNames), { label: "修正后的目录名保存" });
     if (SCREENSHOT_DIR) {
       await page.setViewportSize({ width: 1440, height: 1000 });
-      await page.locator("#xs-post-exporter-settings .xs-settings-dialog").screenshot({ path: path.join(SCREENSHOT_DIR, "settings-custom-names.png") });
+      await page.locator("#xs-post-exporter-settings .xs-settings-dialog").screenshot({ path: path.join(SCREENSHOT_DIR, "settings-custom-names.png"), timeout: 15000, animations: "disabled" });
       await page.setViewportSize({ width: 1280, height: 900 });
     }
     await modal.locator("[data-role=\"close-settings\"]").click();

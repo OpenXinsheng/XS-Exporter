@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "心声 Markdown 导出助手",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "心声帖子 Markdown 导出助手：只导出 Markdown 与图片，表情跨帖复用、其余图片全部落盘，目录名与文件名可自定义，右下角单一固定下载按钮。",
   "icons": {
     "16": "icons/icon16.png",

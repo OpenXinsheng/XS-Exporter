@@ -1,2 +1,2 @@
-xinsheng-markdown-exporter-v3.0.0
-863287904dc596f7af301ca9e1b7fbd819d0f107e954e5bf035bc8889574b422
+xinsheng-markdown-exporter-v3.0.1
+d06b38d62aa11309d357d0e56a47af274e482ca2dbf33d1502e36c76e15a74ef

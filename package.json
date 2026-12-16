@@ -1,6 +1,6 @@
 {
   "name": "xinsheng-markdown-exporter",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
   "description": "心声帖子 Markdown 导出助手：Markdown 与图片本地导出扩展",
   "scripts": {

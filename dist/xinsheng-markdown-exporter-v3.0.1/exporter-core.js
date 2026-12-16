@@ -356,7 +356,94 @@
     const registry = createMarkdownMediaRegistry(postFolderName, { pic: names.pic, emoji: names.emoji });
     const post = data?.post || {};
 
-    function offlineHtmlToMarkdown(html) {
+    // 仅用于评论正文的紧凑排版：把同一容器里的普通段落块（<p>，以及只含行内内容
+    // 的“文本段落型”<div>，心声楼中楼 API 常返回这种格式）和紧邻的行内内容合并为
+    // 一个段落，块与块之间改用 <br>（Turndown 输出 Markdown 硬换行“两个空格 + 换行”）。
+    // 这样评论内部不再出现空行，Obsidian 也不会在段落之间切断缩进引导线；
+    // 引用块、列表、代码块、表格、标题等结构及包裹它们的容器保持原样，帖子正文不经过此处理。
+    function compactCommentParagraphs(root) {
+      const excluded = "blockquote, li, td, th, pre, code, table, ul, ol";
+      const blockTags = new Set([
+        "ADDRESS", "ARTICLE", "ASIDE", "AUDIO", "BLOCKQUOTE", "DD", "DETAILS", "DIALOG", "DL", "DT",
+        "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6",
+        "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "SUMMARY", "TABLE",
+        "TBODY", "TD", "TFOOT", "TH", "THEAD", "TR", "UL", "VIDEO",
+      ]);
+      const blockSelector = "address, article, aside, audio, blockquote, dd, details, div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, table, ul, video";
+      const isWhitespaceText = (node) => node.nodeType === 3 && !node.nodeValue.trim();
+      // <p> 始终是段落块；<div> 只有内部不再包含任何块级元素时才算普通文本段落。
+      // 含块级子节点的 <div> 是包裹容器，稍后作为独立容器递归处理其子节点。
+      const isParagraphBlock = (node) => node.nodeType === 1
+        && (node.tagName === "P" || (node.tagName === "DIV" && !node.querySelector(blockSelector)));
+      const isBoundary = (node) => node.nodeType !== 1 || (blockTags.has(node.tagName) && !isParagraphBlock(node));
+      const containers = [root, ...Array.from(root.querySelectorAll("div, section, article, p"))];
+      for (const container of containers) {
+        if (container !== root && container.closest(excluded)) continue;
+        const children = Array.from(container.childNodes);
+        let index = 0;
+        while (index < children.length) {
+          const node = children[index];
+          if (isWhitespaceText(node) || isBoundary(node)) {
+            index += 1;
+            continue;
+          }
+          // 收集一段连续的“普通段落块 + 行内/文本节点”，结构块或包裹容器会截断当前序列。
+          const run = [];
+          let hasParagraphBlock = false;
+          while (index < children.length) {
+            const current = children[index];
+            if (current.nodeType === 3) {
+              run.push(current);
+              index += 1;
+              continue;
+            }
+            if (current.nodeType !== 1) break;
+            if (isParagraphBlock(current)) {
+              run.push(current);
+              hasParagraphBlock = true;
+              index += 1;
+              continue;
+            }
+            if (isBoundary(current)) break;
+            run.push(current);
+            index += 1;
+          }
+          // 只有行内/文本、没有任何段落块的序列保持原样。
+          if (!hasParagraphBlock || !run.length) continue;
+
+          const paragraph = inertDocument.createElement("p");
+          container.insertBefore(paragraph, run[0]);
+          let hasContent = false;
+          let afterBlock = false;
+          const appendBreak = () => paragraph.appendChild(inertDocument.createElement("br"));
+          for (const item of run) {
+            if (isWhitespaceText(item)) {
+              // 段落块之间的 HTML 排版空白不应变成多余空格或空行。
+              item.remove();
+              continue;
+            }
+            if (isParagraphBlock(item)) {
+              if (hasContent) appendBreak();
+              while (item.firstChild) paragraph.appendChild(item.firstChild);
+              item.remove();
+              hasContent = paragraph.childNodes.length > 0;
+              afterBlock = true;
+              continue;
+            }
+            // 紧跟在段落块之后的行内内容（如楼中楼里接在 div 段落后的文字）另起一行。
+            if (afterBlock) {
+              appendBreak();
+              afterBlock = false;
+            }
+            paragraph.appendChild(item);
+            hasContent = true;
+          }
+          if (!paragraph.childNodes.length) paragraph.remove();
+        }
+      }
+    }
+
+    function offlineHtmlToMarkdown(html, { compactParagraphs = false } = {}) {
       if (!html) return "";
       const box = inertDocument.createElement("div");
       box.innerHTML = html;
@@ -426,17 +513,21 @@
       }
 
       box.querySelectorAll("source, video, audio").forEach((element) => element.remove());
+      if (compactParagraphs) compactCommentParagraphs(box);
       const service = options.createTurndownService();
       service.addRule("xinshengInlineEmoji", {
         filter: (node) => node.nodeName === "IMG" && node.getAttribute("data-xs-markdown-emoji") === "1",
         replacement: (_content, node) => {
-          const previous = node.previousSibling;
-          const next = node.nextSibling;
-          const hasSpaceBefore = previous?.nodeType === 3 && /\s$/.test(previous.nodeValue || "");
-          const hasSpaceAfter = next?.nodeType === 3 && /^\s/.test(next.nodeValue || "");
-          const imageHtml = markdownEmojiImage(node.getAttribute("src") || "", node.getAttribute("alt") || "");
-          // 表情左右各保留一个空格，避免紧贴汉字或标点。
-          return `${hasSpaceBefore ? "" : " "}${imageHtml}${hasSpaceAfter ? "" : " "}`;
+            const previous = node.previousSibling;
+            const next = node.nextSibling;
+            const hasSpaceBefore = previous?.nodeType === 3 && /\s$/.test(previous.nodeValue || "");
+            const hasSpaceAfter = next?.nodeType === 3 && /^\s/.test(next.nodeValue || "");
+            const previousIsBreak = previous?.nodeName === "BR";
+            const nextIsBreak = next?.nodeName === "BR";
+            const imageHtml = markdownEmojiImage(node.getAttribute("src") || "", node.getAttribute("alt") || "");
+            // 表情左右各保留一个空格，避免紧贴汉字或标点；紧邻硬换行时不额外补空格，
+            // 让紧凑段落的行尾保持标准的两个空格硬换行。
+            return `${hasSpaceBefore || previousIsBreak ? "" : " "}${imageHtml}${hasSpaceAfter || nextIsBreak ? "" : " "}`;
         },
       });
       // 传 DOM 节点而不是 HTML 字符串：Turndown 会 cloneNode 后处理，
@@ -464,7 +555,8 @@
       const replyCount = compactMetaText(comment?.replyCount);
       if (hasDisplayCount(replyCount)) metaParts.push(`回复 ${replyCount}`);
 
-      const bodyParts = [offlineHtmlToMarkdown(comment?.contentHtml) || "（内容为空）"];
+      // 仅评论/楼中楼使用紧凑段落；帖子正文继续保持原始空行分段。
+      const bodyParts = [offlineHtmlToMarkdown(comment?.contentHtml, { compactParagraphs: true }) || "（内容为空）"];
       const attachmentText = markdownAttachments(comment?.attachments, options.mergeAttachments);
       if (attachmentText) bodyParts.push(attachmentText);
       // 05｜编号楼层：每一级回复都用 Markdown 有序列表表达。写入明确的同级序号
