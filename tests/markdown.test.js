@@ -146,7 +146,7 @@ function makeRichData() {
   };
 }
 
-test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、视频封面、评论与楼中楼", () => {
+test("完整 Markdown：正文元信息、所有普通图片落盘、仅表情公共复用、视频封面、评论与楼中楼", () => {
   const result = core.buildMarkdown(makeRichData(), {
     baseName: "升级版 测试",
     postFolderName: FOLDER,
@@ -156,7 +156,7 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
 
   assert.equal(result.filename, "升级版 测试.md");
   assert.equal(result.postFolderName, FOLDER);
-  assert.deepEqual(Object.keys(result.mediaFiles), ["001.jpg", "002.png", "003.webp"]);
+  assert.deepEqual(Object.keys(result.mediaFiles), ["001.jpg", "002.png", "003.png", "004.webp"]);
   const emojiNames = Object.keys(result.emojiFiles);
   assert.equal(emojiNames.length, 1);
   assert.match(emojiNames[0], /^emoji-[0-9a-f]{32}\.gif$/);
@@ -164,16 +164,15 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   const emojiHtml = expectedEmojiHtml(emojiSrc, "微笑");
   assert.deepEqual(Buffer.from(result.emojiFiles[emojiNames[0]]), Buffer.from(bytesOfSize(300, GIF_HEADER)));
   assert.deepEqual(result.stats, {
-    inline: 1,
-    inlineBytes: 400,
-    savedOccurrences: 4,
-    savedFiles: 3,
-    savedBytes: 120000 + 110000 + 105000,
+    savedOccurrences: 5,
+    savedFiles: 4,
+    savedBytes: 400 + 110000 + 120000 + 105000,
     failed: 0,
     emojiOccurrences: 1,
     emojiFiles: 1,
     emojiBytes: 300,
   });
+  assert.equal(result.stats.inline, undefined);
 
   const md = result.markdown;
   assert.ok(md.startsWith("# 升级版 测试\n"));
@@ -184,22 +183,26 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   assert.match(md, /## 正文/);
   assert.match(md, /正文\*\*加粗\*\*与\[链接\]\(https:\/\/example\.com\/a\)，换行 {2}\n第二行。/);
 
-  // 普通小图：标准 Markdown 图片 + canonical base64，不写文件。
-  assert.ok(md.includes(`![小表情](${SMALL_PNG})`));
+  // 普通小图：不再内嵌 Base64，同样落盘并以相对路径引用；文件字节与源图完全一致。
+  assert.ok(md.includes(`![小表情](../pic/${FOLDER}/002.png)`));
+  assert.deepEqual(Buffer.from(result.mediaFiles["002.png"]), Buffer.from(bytesOfSize(400, PNG_HEADER)));
+  assert.equal(md.includes("data:image/png"), false);
+  assert.equal(md.includes("data:image/gif"), false);
   // 表情：统一存到公共 emoji/，以内容指纹命名；内联 HTML 宽高 1em，并自动在左右补空格。
   assert.ok(md.includes(`评论 ${emojiHtml} 后面`));
   assert.match(md, /评论 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.gif" alt="微笑"/);
   assert.equal(md.includes("data:image/gif"), false);
   assert.equal(md.includes(`![微笑](${SMALL_GIF})`), false);
-  assert.equal(result.mediaFiles["001.png"], undefined);
-  assert.equal(result.mediaFiles["002.gif"], undefined);
-  assert.equal(result.mediaFiles["003.gif"], undefined);
+  assert.equal(result.mediaFiles["004.gif"], undefined);
 
-  // 大图：相对 md/ 的 ../pic/<帖子子目录>/ 路径，同一张图复用同一文件。
+  // 其余普通图片（含视频封面）：全部写入独立图片子目录，同一张图复用同一文件。
   assert.ok(md.includes(`![演示视频封面](../pic/${FOLDER}/001.jpg)`));
-  assert.ok(md.includes(`![大图](../pic/${FOLDER}/002.png)`));
-  assert.ok(md.includes(`![重复大图](../pic/${FOLDER}/002.png)`));
-  assert.ok(md.includes(`![楼中楼大图](../pic/${FOLDER}/003.webp)`));
+  assert.ok(md.includes(`![大图](../pic/${FOLDER}/003.png)`));
+  assert.ok(md.includes(`![重复大图](../pic/${FOLDER}/003.png)`));
+  assert.ok(md.includes(`![楼中楼大图](../pic/${FOLDER}/004.webp)`));
+  assert.deepEqual(Buffer.from(result.mediaFiles["003.png"]), Buffer.from(bytesOfSize(110000, PNG_HEADER)));
+  assert.deepEqual(Buffer.from(result.mediaFiles["001.jpg"]), Buffer.from(bytesOfSize(120000, JPG_HEADER)));
+  assert.deepEqual(Buffer.from(result.mediaFiles["004.webp"]), Buffer.from(bytesOfSize(105000, WEBP_HEADER)));
   assert.ok(md.includes("**演示视频**"));
   assert.ok(md.includes("视频简介"));
 
@@ -253,7 +256,8 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
 
   // 所有保存图片的链接从 md/ 出发解析后，都落在 pic/<帖子子目录>/ 且在文件清单中。
   const relativeSources = Array.from(md.matchAll(/!\[[^\]]*\]\((\.\.\/pic\/[^)]+)\)/g), (match) => match[1]);
-  assert.equal(relativeSources.length, 4);
+  assert.equal(relativeSources.length, 5, "小图、大图、重复引用、视频封面、楼中楼图片全部使用相对路径");
+  assert.equal(relativeSources.filter((src) => src === `../pic/${FOLDER}/003.png`).length, 2);
   for (const relative of relativeSources) {
     assert.equal(relative.startsWith("../pic/"), true);
     const resolved = path.posix.normalize(path.posix.join("md", relative));
@@ -311,7 +315,7 @@ test("编号楼层：同级显式递增，子回复各自从 1. 开始，元信�
   assert.equal(md.includes("- 甲"), false, "回帖不使用圆点列表");
 });
 
-test("小图 Base64 只来自 data:image，Markdown 中内嵌数量正确", () => {
+test("Markdown 中没有任何普通图片 Base64 内嵌，表情仍用等宽内联图片", () => {
   const result = core.buildMarkdown(makeRichData(), {
     baseName: "统计",
     postFolderName: FOLDER,
@@ -319,24 +323,21 @@ test("小图 Base64 只来自 data:image，Markdown 中内嵌数量正确", () =
     createTurndownService,
   });
   const inlineSources = Array.from(result.markdown.matchAll(/!\[[^\]]*\]\((data:[^)]+)\)/g), (match) => match[1]);
-  assert.equal(inlineSources.length, 1);
-  for (const src of inlineSources) {
-    assert.match(src, /^data:image\/(png|gif);base64,[A-Za-z0-9+/=]+$/);
-    const parsed = core.parseDataUrl(src);
-    assert.ok(parsed.bytes.length <= core.IMAGE_INLINE_LIMIT_BYTES);
-  }
+  assert.equal(inlineSources.length, 0);
+  assert.equal(result.markdown.includes("data:image/"), false, "普通图片和表情都不再以内嵌 Base64 出现在 Markdown 中");
+  assert.equal(result.markdown.includes("base64,"), false);
   const emojiName = Object.keys(result.emojiFiles)[0];
   assert.equal(result.markdown.includes(`<img src="../emoji/${emojiName}" alt="微笑" width="16" height="16"`), true);
   assert.equal(result.markdown.includes(`<img src="${SMALL_GIF}"`), false);
-  assert.equal(result.markdown.match(/data:image\//g).length, 1);
+  assert.equal(Object.keys(result.mediaFiles).length, 4);
 });
 
-test("无大图时不产生任何图片文件；远程失败与坏 data URL 保留原插件的失败提示", () => {
+test("所有普通图片都落盘：不再有大小阈值，小图、大图、视频封面、楼中楼图片都写入帖子图片目录", () => {
   const data = {
     post: {
-      title: "失败与内嵌",
+      title: "全部落盘",
       contentHtml: `
-        <p><img src="${SMALL_PNG}" alt="表情"></p>
+        <p><img src="${SMALL_PNG}" alt="小图"></p>
         <p><img src="https://xinsheng-image.huawei.com/not-fetched.png" alt="未抓取"></p>
         <p><img alt="没地址"></p>
         <p><img src="data:image/png;base64,%%%" alt="坏图"></p>
@@ -351,11 +352,13 @@ test("无大图时不产生任何图片文件；远程失败与坏 data URL 保�
     createTurndownService,
   });
   assert.equal(result.filename, "小图_失败.md");
-  assert.deepEqual(Object.keys(result.mediaFiles), []);
-  assert.equal(result.stats.inline, 1);
-  assert.equal(result.stats.savedFiles, 0);
+  assert.deepEqual(Object.keys(result.mediaFiles), ["001.png"]);
+  assert.deepEqual(Buffer.from(result.mediaFiles["001.png"]), Buffer.from(bytesOfSize(400, PNG_HEADER)));
+  assert.equal(result.stats.savedFiles, 1);
+  assert.equal(result.stats.savedOccurrences, 1);
   assert.equal(result.stats.failed, 3);
-  assert.ok(result.markdown.includes(`![表情](${SMALL_PNG})`));
+  assert.ok(result.markdown.includes(`![小图](../pic/${FOLDER}/001.png)`));
+  assert.equal(result.markdown.includes("data:image/png"), false);
   // 与旧版一样，失败提示写入文本节点后由 Turndown 转义方括号。
   assert.ok(result.markdown.includes("\\[未抓取未能离线保存\\]"));
   assert.ok(result.markdown.includes("\\[没地址未能离线保存\\]"));
@@ -392,8 +395,9 @@ test("保留 GFM 表格、删除线、任务列表和围栏代码块转换", () 
   assert.ok(result.markdown.includes("```js\nconst answer = 42;\n```"));
 });
 
-test("百分号编码的大 SVG 作为文件保存为 .svg，小 SVG 内嵌为 base64", () => {
-  const smallSvg = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Ccircle%2F%3E%3C%2Fsvg%3E";
+test("百分号编码的 SVG 不论大小都作为 .svg 文件保存，Markdown 中没有 Base64", () => {
+  const smallSvgText = '<svg xmlns="http://www.w3.org/2000/svg"><circle/></svg>';
+  const smallSvg = `data:image/svg+xml,${encodeURIComponent(smallSvgText)}`;
   const largeText = `<svg xmlns="http://www.w3.org/2000/svg"><desc>${"a".repeat(102400)}</desc></svg>`;
   const largeSvg = `data:image/svg+xml,${encodeURIComponent(largeText)}`;
   const result = core.buildMarkdown({
@@ -408,9 +412,34 @@ test("百分号编码的大 SVG 作为文件保存为 .svg，小 SVG 内嵌为 b
     document: dom.window.document,
     createTurndownService,
   });
-  assert.ok(result.markdown.includes("![小矢量](data:image/svg+xml;base64,"));
-  assert.ok(result.markdown.includes(`![大矢量](../pic/${FOLDER}/001.svg)`));
-  assert.deepEqual(Object.keys(result.mediaFiles), ["001.svg"]);
-  assert.equal(new TextDecoder().decode(result.mediaFiles["001.svg"]), largeText);
-  assert.ok(result.mediaFiles["001.svg"].length > core.IMAGE_INLINE_LIMIT_BYTES);
+  assert.ok(result.markdown.includes(`![小矢量](../pic/${FOLDER}/001.svg)`));
+  assert.ok(result.markdown.includes(`![大矢量](../pic/${FOLDER}/002.svg)`));
+  assert.equal(result.markdown.includes("data:image/"), false);
+  assert.equal(result.markdown.includes("base64,"), false);
+  assert.deepEqual(Object.keys(result.mediaFiles), ["001.svg", "002.svg"]);
+  assert.equal(new TextDecoder().decode(result.mediaFiles["001.svg"]), smallSvgText);
+  assert.equal(new TextDecoder().decode(result.mediaFiles["002.svg"]), largeText);
+  assert.ok(result.mediaFiles["002.svg"].length > 102400);
+});
+
+test("自定义 md、pic、emoji 目录名会同时反映到 Markdown 相对引用和媒体文件登记", () => {
+  const result = core.buildMarkdown(makeRichData(), {
+    baseName: "自定义目录名",
+    postFolderName: FOLDER,
+    directoryNames: { md: "笔记", pic: "图库", emoji: "表情" },
+    document: dom.window.document,
+    createTurndownService,
+  });
+  const md = result.markdown;
+  assert.ok(md.includes(`![小表情](../图库/${FOLDER}/002.png)`));
+  assert.ok(md.includes(`![大图](../图库/${FOLDER}/003.png)`));
+  assert.ok(md.includes(`![演示视频封面](../图库/${FOLDER}/001.jpg)`));
+  assert.ok(md.includes(`![楼中楼大图](../图库/${FOLDER}/004.webp)`));
+  const emojiName = Object.keys(result.emojiFiles)[0];
+  assert.ok(md.includes(`<img src="../表情/${emojiName}" alt="微笑"`));
+  assert.equal(md.includes("../pic/"), false);
+  assert.equal(md.includes("../emoji/"), false);
+  assert.equal(result.filename, "自定义目录名.md");
+  // md 只是逻辑上的 Markdown 目录名：构建器输出的相对路径仅依赖自定义的图片/表情目录。
+  assert.deepEqual(result.stats.savedFiles, 4);
 });

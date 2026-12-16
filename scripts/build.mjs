@@ -19,16 +19,11 @@ if (manifest.version !== pkg.version) {
 const RUNTIME_FILES = [
   "manifest.json",
   "background.js",
-  "page-bridge.js",
   "exporter-core.js",
   "content.js",
   "content.css",
-  "popup.html",
-  "popup.js",
-  "vendor/fflate.min.js",
   "vendor/turndown.js",
   "vendor/turndown-plugin-gfm.js",
-  "vendor/LICENSE.fflate.txt",
   "vendor/LICENSE.turndown.txt",
   "vendor/LICENSE.turndown-plugin-gfm.txt",
   "icons/icon16.png",
@@ -53,7 +48,11 @@ for (const relative of [
 const distRoot = path.join(ROOT, "dist");
 const folderName = `xinsheng-markdown-exporter-v${pkg.version}`;
 const unpackedDir = path.join(distRoot, folderName);
-fs.rmSync(unpackedDir, { recursive: true, force: true });
+// 只保留当前版本的安装目录、压缩包与校验文件，避免旧版本安装包混在交付物里。
+fs.mkdirSync(distRoot, { recursive: true });
+for (const entry of fs.readdirSync(distRoot)) {
+  if (entry.startsWith("xinsheng-markdown-exporter-")) fs.rmSync(path.join(distRoot, entry), { recursive: true, force: true });
+}
 fs.mkdirSync(unpackedDir, { recursive: true });
 
 const zipEntries = {};

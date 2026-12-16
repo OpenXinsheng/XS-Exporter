@@ -24,21 +24,17 @@
   };
 
   let exporting = false;
-  const SETTINGS_SCHEMA_VERSION = 4;
-
+  const SETTINGS_SCHEMA_VERSION = 5;
+  const DEFAULT_DIRECTORY_NAMES = Object.freeze({ md: "md", pic: "pic", emoji: "emoji" });
   const DEFAULT_EXPORT_OPTIONS = Object.freeze({
-    themeColor: "indigo",
-    appearance: "system",
     filenamePattern: "$title",
-    exportVideo: false,
-    exportMode: "full",
-    videoMaxSizeMB: 100,
-    exportFormat: "markdown",
-    downloadAttachments: false,
+    directoryNames: DEFAULT_DIRECTORY_NAMES,
     useSelectedDirectory: false,
     selectedDirectoryName: "",
     directoryStorageMode: "",
   });
+  // 旧版弹窗/主题相关设置已废弃；升级时只清理这些遗留键，保留文件名模板。
+  const LEGACY_SETTING_KEYS = ["exportMode", "exportFormat", "exportVideo", "downloadAttachments", "themeColor", "appearance", "videoMaxSizeMB"];
 
   // 固定目录改由心声帖子页自身持有。内容脚本使用 Web Storage API 时属于
   // 宿主页面 origin，因此同一心声域名下的不同帖子可以共用这个目录句柄；
@@ -85,21 +81,6 @@
       db.close();
     }
   }
-
-  async function deletePageDirectoryHandle() {
-    const db = await openPageDirectoryDb();
-    try {
-      await new Promise((resolve, reject) => {
-        const transaction = db.transaction(PAGE_DIRECTORY_STORE, "readwrite");
-        transaction.objectStore(PAGE_DIRECTORY_STORE).delete(PAGE_DIRECTORY_KEY);
-        transaction.oncomplete = resolve;
-        transaction.onerror = () => reject(transaction.error || new Error("无法清除帖子页目录配置"));
-      });
-    } finally {
-      db.close();
-    }
-  }
-
   function savePageDirectoryFlags(useSelectedDirectory, name = "") {
     return new Promise((resolve, reject) => {
       if (typeof chrome === "undefined" || !chrome.storage?.local) return resolve();
@@ -147,56 +128,22 @@
     await savePageDirectoryFlags(true, handle.name || "");
     return { selected: true, name: handle.name || "", permission, handle, reauthorized: false };
   }
-
-  async function clearPageDirectorySelection() {
-    await deletePageDirectoryHandle();
-    await savePageDirectoryFlags(false, "");
+  function normalizeStoredDirectoryNames(value) {
+    try {
+      if (!MarkdownExport) throw new Error("core unavailable");
+      return MarkdownExport.normalizeDirectoryNames(value || {});
+    } catch (_) {
+      return { ...DEFAULT_DIRECTORY_NAMES };
+    }
   }
-
-  function normalizeVideoMaxSizeMB(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number)) return DEFAULT_EXPORT_OPTIONS.videoMaxSizeMB;
-    return Math.max(1, Math.min(4096, Math.round(number)));
-  }
-
-  function isCompactExport(options = DEFAULT_EXPORT_OPTIONS) {
-    return options?.exportMode === "compact";
-  }
-
-  const THEME_PALETTES = {
-    rose:    { ac: "#f43f5e", acS: "#fff1f2", acB: "#fecdd3", acD: "#be123c", darkAc: "#fb7185", darkAcS: "#4c0519", darkAcB: "#9f1239", darkAcD: "#fda4af" },
-    peach:   { ac: "#f97316", acS: "#fff7ed", acB: "#fed7aa", acD: "#c2410c", darkAc: "#fb923c", darkAcS: "#431407", darkAcB: "#9a3412", darkAcD: "#fdba74" },
-    gold:    { ac: "#d97706", acS: "#fffbeb", acB: "#fde68a", acD: "#92400e", darkAc: "#fbbf24", darkAcS: "#451a03", darkAcB: "#78350f", darkAcD: "#fde68a" },
-    cherry:  { ac: "#dc2626", acS: "#fef2f2", acB: "#fecaca", acD: "#991b1b", darkAc: "#f87171", darkAcS: "#450a0a", darkAcB: "#991b1b", darkAcD: "#fca5a5" },
-    sky:     { ac: "#0ea5e9", acS: "#f0f9ff", acB: "#bae6fd", acD: "#0369a1", darkAc: "#38bdf8", darkAcS: "#082f49", darkAcB: "#075985", darkAcD: "#7dd3fc" },
-    indigo:  { ac: "#6366f1", acS: "#eef2ff", acB: "#c7d2fe", acD: "#4338ca", darkAc: "#818cf8", darkAcS: "#1e1b4b", darkAcB: "#3730a3", darkAcD: "#a5b4fc" },
-    teal:    { ac: "#14b8a6", acS: "#f0fdfa", acB: "#99f6e4", acD: "#0f766e", darkAc: "#2dd4bf", darkAcS: "#042f2e", darkAcB: "#0f766e", darkAcD: "#5eead4" },
-    slate:   { ac: "#475569", acS: "#f8fafc", acB: "#cbd5e1", acD: "#1e293b", darkAc: "#94a3b8", darkAcS: "#0f172a", darkAcB: "#334155", darkAcD: "#cbd5e1" },
-  };
 
   async function getExportOptions() {
     try {
       const [result, localResult] = await Promise.all([new Promise((resolve) => {
         if (typeof chrome === "undefined" || !chrome.storage?.sync) return resolve({});
-        chrome.storage.sync.get({ ...DEFAULT_EXPORT_OPTIONS, settingsSchemaVersion: 0 }, (items) => {
+        chrome.storage.sync.get({ filenamePattern: "$title", directoryNames: { ...DEFAULT_DIRECTORY_NAMES }, settingsSchemaVersion: 0 }, (items) => {
           if (chrome.runtime?.lastError) return resolve({});
-          const values = { ...(items || {}) };
-          const schemaVersion = Number(values.settingsSchemaVersion || 0);
-          if (schemaVersion < SETTINGS_SCHEMA_VERSION) {
-            // 升级版只导出 Markdown + 图片目录：关闭旧版 HTML、附件 ZIP 和完整视频，
-            // 并强制使用 Markdown 格式。保留导出模式、主题色、文件名模板等旧设置。
-            values.exportFormat = "markdown";
-            values.exportVideo = false;
-            values.downloadAttachments = false;
-            values.settingsSchemaVersion = SETTINGS_SCHEMA_VERSION;
-            chrome.storage.sync.set({
-              exportFormat: "markdown",
-              exportVideo: false,
-              downloadAttachments: false,
-              settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
-            }, () => void chrome.runtime?.lastError);
-          }
-          resolve(values);
+          resolve(items || {});
         });
       }), new Promise((resolve) => {
         if (typeof chrome === "undefined" || !chrome.storage?.local) return resolve({});
@@ -205,279 +152,191 @@
           resolve(items || {});
         });
       })]);
-      const merged = { ...DEFAULT_EXPORT_OPTIONS, ...(result || {}), ...(localResult || {}) };
-      merged.exportMode = merged.exportMode === "compact" ? "compact" : "full";
-      merged.exportFormat = "markdown";
-      merged.exportVideo = false;
-      merged.downloadAttachments = false;
+      const values = { ...(result || {}) };
+      const directoryNames = normalizeStoredDirectoryNames(values.directoryNames);
+      const filenamePattern = typeof values.filenamePattern === "string" && values.filenamePattern.trim()
+        ? values.filenamePattern
+        : DEFAULT_EXPORT_OPTIONS.filenamePattern;
+      if (Number(values.settingsSchemaVersion || 0) < SETTINGS_SCHEMA_VERSION && typeof chrome !== "undefined" && chrome.storage?.sync) {
+        chrome.storage.sync.set({
+          filenamePattern,
+          directoryNames,
+          settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
+        }, () => {
+          void chrome.runtime?.lastError;
+          if (typeof chrome.storage.sync.remove === "function") chrome.storage.sync.remove(LEGACY_SETTING_KEYS, () => void chrome.runtime?.lastError);
+        });
+      }
+      const merged = { ...DEFAULT_EXPORT_OPTIONS, filenamePattern, directoryNames, ...(localResult || {}) };
       merged.useSelectedDirectory = merged.useSelectedDirectory === true;
-      merged.videoMaxSizeMB = normalizeVideoMaxSizeMB(merged.videoMaxSizeMB);
       delete merged.settingsSchemaVersion;
       return merged;
     } catch (_) {
-      return { ...DEFAULT_EXPORT_OPTIONS };
+      return { ...DEFAULT_EXPORT_OPTIONS, directoryNames: { ...DEFAULT_DIRECTORY_NAMES } };
     }
   }
-
-  function getThemePalette(name) {
-    return THEME_PALETTES[name] || THEME_PALETTES.indigo;
-  }
-
-  let floatingButtonThemeColor = DEFAULT_EXPORT_OPTIONS.themeColor;
-  let floatingButtonThemeTimer = 0;
-  const floatingButtonColorScheme = typeof window.matchMedia === "function"
-    ? window.matchMedia("(prefers-color-scheme: dark)")
-    : null;
-
-  function mixHexColor(colorA, colorB, amount = 0.5) {
-    const parse = (value) => {
-      const hex = String(value || "").trim().replace(/^#/, "");
-      if (!/^[0-9a-f]{6}$/i.test(hex)) return null;
-      return [0, 2, 4].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
-    };
-    const a = parse(colorA);
-    const b = parse(colorB);
-    if (!a || !b) return colorA;
-    const ratio = Math.max(0, Math.min(1, Number(amount) || 0));
-    return `#${a.map((channel, index) => Math.round(channel + (b[index] - channel) * ratio).toString(16).padStart(2, "0")).join("")}`;
-  }
-
-  function hexToRgba(color, alpha) {
-    const hex = String(color || "").trim().replace(/^#/, "");
-    if (!/^[0-9a-f]{6}$/i.test(hex)) return `rgba(79,70,229,${alpha})`;
-    const channels = [0, 2, 4].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
-    return `rgba(${channels.join(",")},${alpha})`;
-  }
-
-  function getFloatingButtonTheme(name, dark = false) {
-    const palette = getThemePalette(name);
-    const start = dark ? palette.darkAc : palette.ac;
-    const middle = dark ? palette.ac : mixHexColor(palette.ac, palette.acD, 0.42);
-    const end = dark ? mixHexColor(palette.ac, palette.acD, 0.42) : palette.acD;
-    const hoverRatio = dark ? 0.13 : 0.09;
-    return {
-      background: `linear-gradient(135deg,${start} 0%,${middle} 58%,${end} 100%)`,
-      hover: `linear-gradient(135deg,${mixHexColor(start, "#ffffff", hoverRatio)} 0%,${mixHexColor(middle, "#ffffff", hoverRatio)} 58%,${mixHexColor(end, "#ffffff", hoverRatio)} 100%)`,
-      shadow: hexToRgba(dark ? palette.ac : palette.acD, dark ? 0.34 : 0.30),
-    };
-  }
-
-  function applyFloatingButtonTheme(name = floatingButtonThemeColor) {
-    floatingButtonThemeColor = Object.prototype.hasOwnProperty.call(THEME_PALETTES, name)
-      ? name
-      : DEFAULT_EXPORT_OPTIONS.themeColor;
-    const root = document.getElementById(`${EXT_ID}-root`);
-    if (!root) return;
-    const dark = Boolean(floatingButtonColorScheme?.matches);
-    const variant = dark ? "dark" : "light";
-    const button = root.querySelector(".xs-exporter-btn");
-    const shouldAnimate = Boolean(root.dataset.themeColor) && (
-      root.dataset.themeColor !== floatingButtonThemeColor || root.dataset.themeVariant !== variant
-    );
-    const previousBackground = shouldAnimate && button && typeof window.getComputedStyle === "function"
-      ? window.getComputedStyle(button).backgroundImage
-      : "";
-    const theme = getFloatingButtonTheme(floatingButtonThemeColor, dark);
-    root.dataset.themeColor = floatingButtonThemeColor;
-    root.dataset.themeVariant = variant;
-    root.style.setProperty("--xs-btn-bg", theme.background);
-    root.style.setProperty("--xs-btn-hover", theme.hover);
-    root.style.setProperty("--xs-btn-shadow", theme.shadow);
-
-    if (shouldAnimate && button && previousBackground && previousBackground !== "none") {
-      root.style.setProperty("--xs-btn-transition-from", previousBackground);
-      root.classList.remove("is-theme-transitioning");
-      void button.offsetWidth;
-      root.classList.add("is-theme-transitioning");
-      if (floatingButtonThemeTimer) window.clearTimeout(floatingButtonThemeTimer);
-      floatingButtonThemeTimer = window.setTimeout(() => {
-        root.classList.remove("is-theme-transitioning");
-        floatingButtonThemeTimer = 0;
-      }, 560);
-    }
-  }
-
-  async function refreshFloatingButtonTheme() {
-    const options = await getExportOptions();
-    applyFloatingButtonTheme(options.themeColor);
-  }
-
-  function buildExportThemeCss(options = {}) {
-    const mode = options.appearance || "system";
-    const defaultPalette = options.themeColor || "indigo";
-    const p = getThemePalette(defaultPalette);
-
-    // 默认主题色（当 data-xs-palette 未设置时使用）
-    const accentCss = `
-  :root {
-    --xs-ac: ${p.ac}; --xs-ac-s: ${p.acS}; --xs-ac-b: ${p.acB}; --xs-ac-d: ${p.acD};
-    --xs-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5l5 5 5-5' stroke='${encodeURIComponent(p.ac).replace(/%23/g, "%23")}' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --xs-ac: ${p.darkAc}; --xs-ac-s: ${p.darkAcS}; --xs-ac-b: ${p.darkAcB}; --xs-ac-d: ${p.darkAcD}; }
-  }`;
-
-    // 所有调色板的 light/dark 覆盖
-    let paletteCss = "";
-    for (const [name, pal] of Object.entries(THEME_PALETTES)) {
-      paletteCss += `
-  html[data-xs-palette="${name}"] { --xs-ac:${pal.ac}; --xs-ac-s:${pal.acS}; --xs-ac-b:${pal.acB}; --xs-ac-d:${pal.acD}; }
-  html[data-xs-palette="${name}"][data-xs-mode="light"] { --xs-ac:${pal.ac}; --xs-ac-s:${pal.acS}; --xs-ac-b:${pal.acB}; --xs-ac-d:${pal.acD}; }
-  html[data-xs-palette="${name}"][data-xs-mode="dark"] { --xs-ac:${pal.darkAc}; --xs-ac-s:${pal.darkAcS}; --xs-ac-b:${pal.darkAcB}; --xs-ac-d:${pal.darkAcD}; }`;
-    }
-
-    const lightCss = `
-  html[data-xs-mode="light"] {
-    color-scheme: light;
-    --xs-bg:#f6f7f8; --xs-card:#ffffff; --xs-border:#e2e4e8; --xs-sep:#eceef2;
-    --xs-text:#1c1e24; --xs-sub:#5f6470; --xs-muted:#9298a4;
-    --xs-gray-s:#f3f4f6; --xs-gray-b:#d1d5db; --xs-gray-d:#374151;
-    --xs-green:#059669; --xs-amber:#d97706; --xs-red:#dc2626;
-    --xs-card-shadow:0 1px 4px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.04);
-    --xs-card-shadow-h:0 2px 8px rgba(0,0,0,.08), 0 8px 24px rgba(0,0,0,.06);
-    --xs-ac:${p.ac}; --xs-ac-s:${p.acS}; --xs-ac-b:${p.acB}; --xs-ac-d:${p.acD};
-  }`;
-    const darkCss = `
-  html[data-xs-mode="dark"] {
-    color-scheme: dark;
-    --xs-bg:#111214; --xs-card:#1e2024; --xs-border:#2c2f35; --xs-sep:#252830;
-    --xs-text:#e4e6ea; --xs-sub:#9298a4; --xs-muted:#5c626e;
-    --xs-gray-s:#252830; --xs-gray-b:#383b42; --xs-gray-d:#d1d5db;
-    --xs-green:#4ade80; --xs-amber:#fbbf24; --xs-red:#f87171;
-    --xs-card-shadow:0 1px 5px rgba(0,0,0,.32), 0 8px 28px rgba(0,0,0,.28);
-    --xs-card-shadow-h:0 2px 10px rgba(0,0,0,.42), 0 12px 34px rgba(0,0,0,.34);
-    --xs-ac:${p.darkAc}; --xs-ac-s:${p.darkAcS}; --xs-ac-b:${p.darkAcB}; --xs-ac-d:${p.darkAcD};
-  }`;
-    return `${accentCss}\n${paletteCss}\n${lightCss}\n${darkCss}`;
-  }
-
-  // ─── 步骤定义 ─────────────────────────────────────────────────────────────
-  const STEP_DEFS = [
-    { id: "parse",    label: "读取正文/投票" },
-    { id: "comments", label: "抓取评论/楼中楼" },
-    { id: "images",   label: "抓取图片/表情/视频封面" },
-    { id: "generate", label: "生成 Markdown 并写入目录" },
-    { id: "restore",  label: "恢复阅读位置" },
-  ];
-  // state: "pending" | "running" | "done" | "error"
-  let stepState = {};   // { id: state }
-  let stepEls   = {};   // { id: { wrap, icon, status, sub, bar, detail } }
-  let stepImgProgress = { done: 0, total: 0, seen: new Set() };
 
   function log(msg) { console.log(`[${EXT_ID}] ${msg}`); }
 
-  // ─── 进度面板 DOM ──────────────────────────────────────────────────────────
-  let progressPanel = null;
+  // ─── 下载按钮的环形进度与完成动画 ──────────────────────────────────────────
+  // 进度只画在按钮自己的外圈上，不再创建步骤进度小窗。
+  const STEP_RANGES = Object.freeze({
+    parse: [2, 12],
+    comments: [12, 55],
+    images: [55, 88],
+    generate: [88, 100],
+  });
+  const RING_RADIUS = 26;
+  const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+  let activeProgress = { stage: "", percent: 0 };
+  let buttonResetTimer = 0;
+  let noticeTimer = 0;
+  const stepImgProgress = { done: 0, total: 0, seen: new Set() };
 
-  function showProgress(title = "正在导出心声帖子") {
-    hideProgress();
-    stepState = Object.fromEntries(STEP_DEFS.map(s => [s.id, "pending"]));
-    stepEls   = {};
-
-    const panel = document.createElement("div");
-    panel.className = "xs-exporter-progress";
-    panel.innerHTML = `
-      <div class="xs-prog-title"></div>
-      <div class="xs-prog-note">只导出 Markdown。表情按内容去重存入 emoji/ 共用；普通小图（≤100 KB）内嵌；只有 &gt;100 KB 大图才创建 pic/。</div>
-      <div class="xs-prog-steps">${STEP_DEFS.map(s => `
-        <div class="xs-step" data-id="${s.id}">
-          <div class="xs-step-row">
-            <span class="xs-step-icon">○</span>
-            <span class="xs-step-label">${s.label}</span>
-            <span class="xs-step-status">待执行</span>
-          </div>
-          <div class="xs-step-sub" hidden>
-            <div class="xs-step-bar"><span style="width:0%"></span></div>
-            <div class="xs-step-detail"></div>
-          </div>
-        </div>`).join("")}
-      </div>
-      <div class="xs-prog-actions"><button type="button" data-role="close">隐藏</button></div>
-    `;
-    const titleEl = panel.querySelector(".xs-prog-title");
-    if (titleEl) titleEl.textContent = title;
-    panel.querySelector('[data-role="close"]')?.addEventListener("click", hideProgress);
-
-    for (const s of STEP_DEFS) {
-      const wrap = panel.querySelector(`[data-id="${s.id}"]`);
-      if (!wrap) continue;
-      stepEls[s.id] = {
-        wrap,
-        icon:   wrap.querySelector(".xs-step-icon"),
-        status: wrap.querySelector(".xs-step-status"),
-        sub:    wrap.querySelector(".xs-step-sub"),
-        bar:    wrap.querySelector(".xs-step-bar span"),
-        detail: wrap.querySelector(".xs-step-detail"),
-      };
-    }
-
-    progressPanel = panel;
-    document.documentElement.appendChild(panel);
+  function getExporterRoot() {
+    return document.getElementById(`${EXT_ID}-root`);
   }
 
-  function hideProgress() {
-    progressPanel?.remove();
-    progressPanel = null;
-    stepEls = {};
-    stepImgProgress = { done: 0, total: 0, seen: new Set() };
+  function writeRingProgress(percent) {
+    const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+    activeProgress.percent = clamped;
+    const root = getExporterRoot();
+    if (!root) return;
+    root.style.setProperty("--xs-ring-offset", String(RING_CIRCUMFERENCE * (1 - clamped / 100)));
+    root.dataset.progress = String(Math.round(clamped));
+    if (root.dataset.state === "exporting") updateExportAria(clamped);
   }
 
-  const STEP_ICONS = { done: "✓", running: "◉", error: "✗", pending: "○" };
-
-  function _applyStep(id, state, statusText, detail = "", pct = -1) {
-    stepState[id] = state;
-    const el = stepEls[id];
-    if (!el) return;
-    if (el.wrap) el.wrap.dataset.state = state;
-    if (el.icon) el.icon.textContent = STEP_ICONS[state] ?? "○";
-    if (el.status) el.status.textContent = statusText;
-    if (state === "running") {
-      if (el.sub) el.sub.hidden = false;
-      if (detail && el.detail) el.detail.textContent = detail;
-      if (pct >= 0 && el.bar) el.bar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-    } else {
-      if (el.sub) el.sub.hidden = true;
-    }
+  function stagePercent(stage, localPercent) {
+    const range = STEP_RANGES[stage];
+    if (!range) return activeProgress.percent;
+    const local = Math.max(0, Math.min(100, Number(localPercent) || 0));
+    return range[0] + ((range[1] - range[0]) * local) / 100;
   }
 
-  function setStepRunning(id, detail = "", pct = 0) {
-    _applyStep(id, "running", detail || "处理中…", detail, pct);
-  }
-  function setStepDone(id, status = "完成") {
-    _applyStep(id, "done", status);
-  }
-  function setStepError(id, status = "失败") {
-    _applyStep(id, "error", status);
-  }
-  function setStepProgress(id, detail, pct = -1) {
-    const el = stepEls[id];
-    if (!el || stepState[id] !== "running") return;
-    el.status.textContent = detail;
-    if (detail)  el.detail.textContent = detail;
-    if (pct >= 0) el.bar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  function setStepRunning(id, _detail = "", pct = 0) {
+    if (!STEP_RANGES[id]) return;
+    activeProgress.stage = id;
+    writeRingProgress(Math.max(activeProgress.percent, stagePercent(id, pct)));
   }
 
-  if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
-    chrome.runtime.onMessage.addListener((message) => {
-      if (message?.type !== "XS_ATTACHMENT_PROGRESS") return false;
-      const done = Number(message.done || 0);
-      const total = Math.max(1, Number(message.total || 1));
-      const failed = Number(message.failed || 0);
-      setStepProgress("attachments", `正在下载 ${done}/${total}${failed ? ` · 失败 ${failed}` : ""}`, (done / total) * 88);
-      return false;
-    });
+  function setStepDone(id, _status = "完成") {
+    if (!STEP_RANGES[id]) return;
+    activeProgress.stage = id;
+    writeRingProgress(Math.max(activeProgress.percent, STEP_RANGES[id][1]));
   }
 
-  // ─── 内嵌图片进度 ─────────────────────────────────────────────────────────
+  function setStepProgress(id, _detail, pct = -1) {
+    if (!STEP_RANGES[id] || pct < 0) return;
+    activeProgress.stage = id;
+    writeRingProgress(Math.max(activeProgress.percent, stagePercent(id, pct)));
+  }
+
   function initImgProgress(total) {
-    stepImgProgress = { done: 0, total: Math.max(1, total), seen: new Set() };
+    stepImgProgress.done = 0;
+    stepImgProgress.total = Math.max(1, total);
+    stepImgProgress.seen = new Set();
   }
+
   function tickImgProgress(url) {
     if (!url || stepImgProgress.seen.has(url)) return;
     stepImgProgress.seen.add(url);
     stepImgProgress.done += 1;
-    const { done, total } = stepImgProgress;
-    setStepProgress("images", `${done} / ${total} 张`, (done / total) * 100);
+    setStepProgress("images", `${stepImgProgress.done} / ${stepImgProgress.total} 张`, (stepImgProgress.done / stepImgProgress.total) * 100);
+  }
+
+  function clearExporterTimers() {
+    if (buttonResetTimer) window.clearTimeout(buttonResetTimer);
+    buttonResetTimer = 0;
+  }
+
+  function setButtonTitle(title) {
+    const button = getExporterRoot()?.querySelector('[data-role="export"]');
+    if (!button) return;
+    button.title = title;
+    button.setAttribute("aria-label", title);
+  }
+
+  function beginExportAnimation() {
+    clearExporterTimers();
+    hideExporterNotice();
+    activeProgress = { stage: "", percent: 0 };
+    const root = getExporterRoot();
+    if (!root) return;
+    root.style.setProperty("--xs-ring-circumference", String(RING_CIRCUMFERENCE));
+    root.style.setProperty("--xs-ring-offset", String(RING_CIRCUMFERENCE));
+    root.dataset.state = "exporting";
+    root.dataset.progress = "0";
+    root.setAttribute("aria-busy", "true");
+    const button = root.querySelector('[data-role="export"]');
+    if (button) {
+      button.disabled = true;
+      button.title = "正在导出…";
+      button.setAttribute("aria-label", "正在导出，0%");
+    }
+  }
+
+  function updateExportAria(percent) {
+    const button = getExporterRoot()?.querySelector('[data-role="export"]');
+    if (!button) return;
+    const rounded = Math.round(percent);
+    button.title = `正在导出 ${rounded}%`;
+    button.setAttribute("aria-label", `正在导出，${rounded}%`);
+  }
+
+  function finishExportAnimation(outcome, notice = "") {
+    clearExporterTimers();
+    const root = getExporterRoot();
+    if (!root) return;
+    root.style.setProperty("--xs-ring-offset", "0");
+    root.dataset.progress = outcome === "success" ? "100" : String(Math.round(activeProgress.percent));
+    root.dataset.state = outcome;
+    root.removeAttribute("aria-busy");
+    const button = root.querySelector('[data-role="export"]');
+    if (button) button.disabled = false;
+    if (outcome === "success") {
+      root.dataset.progress = "100";
+      setButtonTitle("导出完成");
+    } else {
+      setButtonTitle("导出失败");
+    }
+    if (notice) showExporterNotice(notice, { error: outcome === "error", timeout: outcome === "error" ? 6500 : 8000 });
+    buttonResetTimer = window.setTimeout(() => {
+      const current = getExporterRoot();
+      if (!current || current.dataset.state === "exporting") return;
+      current.dataset.state = "idle";
+      current.dataset.progress = "0";
+      current.style.setProperty("--xs-ring-offset", String(RING_CIRCUMFERENCE));
+      activeProgress = { stage: "", percent: 0 };
+      setButtonTitle("导出 Markdown");
+    }, outcome === "success" ? 2000 : 2400);
+  }
+
+  function hideExporterNotice() {
+    if (noticeTimer) window.clearTimeout(noticeTimer);
+    noticeTimer = 0;
+    const notice = document.getElementById(`${EXT_ID}-notice`);
+    if (!notice) return;
+    notice.hidden = true;
+    notice.textContent = "";
+    notice.classList.remove("is-error", "is-visible");
+  }
+
+  function showExporterNotice(text, { error = false, timeout = 6000 } = {}) {
+    const notice = document.getElementById(`${EXT_ID}-notice`);
+    if (!notice || !text) return;
+    if (noticeTimer) window.clearTimeout(noticeTimer);
+    notice.textContent = String(text);
+    notice.hidden = false;
+    notice.classList.toggle("is-error", Boolean(error));
+    notice.classList.add("is-visible");
+    notice.setAttribute("role", error ? "alert" : "status");
+    noticeTimer = window.setTimeout(() => {
+      notice.classList.remove("is-visible");
+      window.setTimeout(() => {
+        if (!notice.classList.contains("is-visible")) notice.hidden = true;
+      }, 220);
+    }, timeout);
   }
 
   function normalizeText(text) {
@@ -544,9 +403,6 @@
   // 楼中楼、图片、表情和视频元数据优先走 API；API 不提供的徽章、用户积分、
   // 帖子状态、投票页面状态等仍从当前页面 DOM 读取。
   const XS_TOKEN_KEY = "TOKENKEYCONST";
-  const ATTACHMENT_DOWNLOAD_EVENT = "xs-exporter-attachment-download";
-  const ATTACHMENT_DOWNLOAD_RESULT_MESSAGE = "xs-exporter-attachment-download-result";
-  const ATTACHMENT_BRIDGE_SOURCE = "xinsheng-exporter-page-bridge";
 
   function getPostUuid() {
     const hash = location.hash.startsWith("#") ? location.hash.slice(1) : location.hash;
@@ -704,16 +560,6 @@
     return absoluteUrl(image?.originalUrl || image?.downloadUrl || image?.url || "");
   }
 
-  function getApiVideoUrls(video) {
-    const sourceCandidates = [video?.extremeUrl, video?.highUrl, video?.mediumUrl, video?.lowUrl]
-      .map((url) => absoluteUrl(url || ""))
-      .filter((url, index, list) => url && list.indexOf(url) === index);
-    const direct = sourceCandidates.find(isLikelyDirectVideoUrl) ||
-      sourceCandidates.map(deriveDownloadUrlFromVideoUrl).find(Boolean) ||
-      sourceCandidates.find((url) => !isLikelyHlsUrl(url)) || "";
-    return { source: sourceCandidates[0] || "", direct };
-  }
-
   function getApiVideoPoster(video, imageMap = new Map()) {
     const byCover = video?.coverId != null ? imageMap.get(String(video.coverId)) : null;
     return absoluteUrl(video?.imgUrl || getApiImageUrl(byCover) || "");
@@ -721,18 +567,18 @@
 
   function buildApiVideoExportHtml(video, imageMap = new Map()) {
     if (!video) return "";
-    const { source, direct } = getApiVideoUrls(video);
     const poster = getApiVideoPoster(video, imageMap);
     const title = normalizeText(video.fileName) || "这里有一个视频";
     const intro = normalizeText(video.introduction);
-    return `<div class="xs-exported-video" data-xs-video-card="true" data-xs-api-video="true" data-xs-video-id="${escapeHtml(video.id || "")}" data-xs-video-url="${escapeHtml(source)}" data-xs-video-download-url="${escapeHtml(direct)}">
+    // 只导出 Markdown 与图片：视频只保留标题、简介和封面，不携带任何完整视频下载地址。
+    return `<div class="xs-exported-video" data-xs-video-card="true" data-xs-api-video="true" data-xs-video-id="${escapeHtml(video.id || "")}">
       <div class="xs-video-title">${escapeHtml(title)}</div>
       ${poster ? `<div class="xs-video-poster"><img src="${escapeHtml(poster)}" data-original-src="${escapeHtml(poster)}" alt="视频封面"></div>` : ""}
       ${intro ? `<div class="xs-video-intro">${escapeHtml(intro)}</div>` : ""}
     </div>`;
   }
 
-  function sanitizeApiContentHtml(html, compactMode = false) {
+  function sanitizeApiContentHtml(html) {
     const box = document.createElement("div");
     box.innerHTML = String(html || "");
     box.querySelectorAll("script, style, noscript, iframe, object, embed").forEach((el) => el.remove());
@@ -747,10 +593,6 @@
         }
       }
       if (el.tagName === "A") {
-        if (compactMode) {
-          el.replaceWith(...Array.from(el.childNodes));
-          continue;
-        }
         const href = el.getAttribute("href");
         if (href) el.setAttribute("href", absoluteUrl(href));
         el.setAttribute("target", "_blank");
@@ -776,7 +618,7 @@
     return box.innerHTML.trim();
   }
 
-  function buildApiContentHtml(rawContent, images = [], videos = [], emojiMap = new Map(), appendUnused = true, compactMode = false) {
+  function buildApiContentHtml(rawContent, images = [], videos = [], emojiMap = new Map(), appendUnused = true) {
     const imageMap = getApiImageMap(images);
     const videoMap = getApiVideoMap(videos);
     const usedImageIds = new Set();
@@ -836,7 +678,7 @@
       }
     }
     if (extras.length) content += `<div class="xs-api-attachments">${extras.join("\n")}</div>`;
-    return sanitizeApiContentHtml(content, compactMode);
+    return sanitizeApiContentHtml(content);
   }
 
   function parseApiVote(fields) {
@@ -1123,12 +965,6 @@
       return normalizeAttachmentId(value);
     }
   }
-
-  function attachmentCheckUrl(attachmentId) {
-    const id = normalizeAttachmentId(attachmentId);
-    return id ? new URL(`/xsapi/user/v1/attachment/download/check?attachmentId=${encodeURIComponent(id)}`, location.origin).href : "";
-  }
-
   function attachmentMediaUrl(attachmentId) {
     const id = normalizeAttachmentId(attachmentId);
     return id ? new URL(`/xsmedia/user/attachment/${encodeURIComponent(id)}/download`, location.origin).href : "";
@@ -1153,30 +989,8 @@
       /\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|tar|gz|txt|md|csv|json|py|c|cc|cpp|h|hpp|java|js|ts|html?|apk|exe|bin|log)(?:[?#]|$)/i.test(value);
   }
 
-  function attachmentUrlScore(url) {
-    const value = String(url || "");
-    if (!isLikelyAttachmentDownloadUrl(value, "attachment")) return -1000;
-    let score = 0;
-    if (/\/download\//i.test(value)) score += 60;
-    if (/attachment|attach|file/i.test(value)) score += 25;
-    if (/\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|tar|gz|txt|md|csv|json|py|c|cc|cpp|h|hpp|java|js|ts|html?|apk|exe|bin|log)(?:[?#]|$)/i.test(value)) score += 50;
-    if (/\/check(?:[/?#]|$)|download\/check/i.test(value)) score -= 80;
-    if (isOfficePreviewUrl(value)) score -= 200;
-    return score;
-  }
-
-  function chooseAttachmentCandidate(candidates, filename = "") {
-    const wanted = normalizeText(filename);
-    return (candidates || [])
-      .filter((candidate) => !wanted || normalizeText(candidate?.filename) === wanted)
-      .map((candidate) => ({
-        candidate,
-        score: attachmentUrlScore(candidate?.url) + (attachmentIdFromUrl(candidate?.url) ? 180 : normalizeAttachmentId(candidate?.id) ? 90 : 0),
-      }))
-      .filter((item) => item.score > -1000)
-      .sort((a, b) => b.score - a.score)[0]?.candidate || null;
-  }
-
+  
+  
   function normalizeAttachment(candidate, owner = {}) {
     if (!candidate) return null;
     const context = normalizeText(candidate.context || owner.context || (candidate.source ? "attachment" : ""));
@@ -1299,58 +1113,8 @@
     return matches.map(decodeHtmlEntities).find((url) => isLikelyAttachmentDownloadUrl(url, "attachment-dom") && !hasInvalidAttachmentEndpointId(url)) || "";
   }
 
-  function probeAttachmentItemFromMainWorld(item) {
-    return new Promise((resolve) => {
-      if (!item) return resolve([]);
-      const requestId = `xs-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      item.dataset.xsAttachmentProbeId = requestId;
-      const onResult = (event) => {
-        if (String(event?.detail || "") !== requestId) return;
-        document.removeEventListener("xs-exporter-attachment-probe-result", onResult);
-        const carrier = document.querySelector(`script[data-xs-attachment-probe-result="${CSS.escape(requestId)}"]`);
-        let result = [];
-        try { result = JSON.parse(carrier?.textContent || "[]"); } catch (_) {}
-        carrier?.remove();
-        delete item.dataset.xsAttachmentProbeId;
-        resolve(Array.isArray(result) ? result : []);
-      };
-      document.addEventListener("xs-exporter-attachment-probe-result", onResult);
-      document.dispatchEvent(new CustomEvent("xs-exporter-attachment-probe", { detail: requestId }));
-      setTimeout(() => {
-        document.removeEventListener("xs-exporter-attachment-probe-result", onResult);
-        delete item.dataset.xsAttachmentProbeId;
-        resolve([]);
-      }, 900);
-    });
-  }
-
-  function resolveAttachmentItemFromMainWorld(item) {
-    return new Promise((resolve) => {
-      if (!item) return resolve({ candidates: [], urls: [] });
-      const requestId = `xs-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      item.dataset.xsAttachmentProbeId = requestId;
-      let settled = false;
-      const finish = (value) => {
-        if (settled) return;
-        settled = true;
-        document.removeEventListener("xs-exporter-attachment-resolve-result", onResult);
-        delete item.dataset.xsAttachmentProbeId;
-        resolve(value);
-      };
-      const onResult = (event) => {
-        if (String(event?.detail || "") !== requestId) return;
-        const carrier = document.querySelector(`script[data-xs-attachment-resolve-result="${CSS.escape(requestId)}"]`);
-        let result = { candidates: [], urls: [] };
-        try { result = JSON.parse(carrier?.textContent || "{}"); } catch (_) {}
-        carrier?.remove();
-        finish(result && typeof result === "object" ? result : { candidates: [], urls: [] });
-      };
-      document.addEventListener("xs-exporter-attachment-resolve-result", onResult);
-      document.dispatchEvent(new CustomEvent("xs-exporter-attachment-resolve", { detail: requestId }));
-      setTimeout(() => finish({ candidates: [], urls: [] }), 4200);
-    });
-  }
-
+  // 本扩展只把附件名称写入 Markdown，不下载附件。DOM 中直接读取名称与可见的
+  // data-* / href 信息即可，无需进入页面主世界探测，也不会触发任何下载或页面事件。
   async function extractAttachmentsFromDom(root, owner = {}) {
     if (!root?.querySelectorAll) return [];
     const items = Array.from(root.querySelectorAll(".attach-common-item"));
@@ -1359,31 +1123,8 @@
     for (const item of fallbackItems) {
       const filename = normalizeText(item.querySelector?.(".attach-name")?.getAttribute("title") || item.querySelector?.(".attach-name")?.textContent);
       if (!filename) continue;
-      let url = getDirectAttachmentUrl(item);
-      let id = normalizeAttachmentId(item.getAttribute?.("data-attachment-id") || item.getAttribute?.("data-file-id") || "");
-      if (!url) {
-        const candidates = await probeAttachmentItemFromMainWorld(item);
-        const matched = chooseAttachmentCandidate(candidates, filename) || chooseAttachmentCandidate(candidates);
-        if (matched) {
-          url = isLikelyAttachmentDownloadUrl(matched.url, matched.context) ? absoluteUrl(matched.url) : "";
-          if (hasInvalidAttachmentEndpointId(url)) url = "";
-          id = id || normalizeAttachmentId(matched.id);
-        }
-      }
-      if (!url) {
-        const resolved = await resolveAttachmentItemFromMainWorld(item);
-        const matched = chooseAttachmentCandidate(resolved.candidates, filename) || chooseAttachmentCandidate(resolved.candidates);
-        const resolvedUrl = [matched?.url, ...(resolved.urls || []).map((entry) => entry?.url || entry)]
-          .filter((candidateUrl) => candidateUrl && !hasInvalidAttachmentEndpointId(candidateUrl))
-          .map((candidateUrl) => ({
-            url: candidateUrl,
-            score: attachmentUrlScore(candidateUrl) + (attachmentIdFromUrl(candidateUrl) ? 180 : 0),
-          }))
-          .filter((entry) => entry.score > -1000)
-          .sort((a, b) => b.score - a.score)[0]?.url || "";
-        url = absoluteUrl(resolvedUrl);
-        id = attachmentIdFromUrl(url) || id || normalizeAttachmentId(matched?.id);
-      }
+      const url = getDirectAttachmentUrl(item);
+      const id = normalizeAttachmentId(item.getAttribute?.("data-attachment-id") || item.getAttribute?.("data-file-id") || "");
       const normalized = normalizeAttachment({ filename, url, id, source: "dom", context: "attachment-dom" }, {
         ...owner,
         ownerId: owner.ownerId || filename,
@@ -1473,48 +1214,14 @@
 
   function cleanTopicStatusText(text) {
     return normalizeText(text).replace(/^\s*[【\[]\s*/, "").replace(/\s*[】\]]\s*$/, "");
-  }
-
-  function getTopicStatusClass(statusText) {
-    const text = cleanTopicStatusText(statusText);
-    if (/投票中|进行中|报名中|征集中/.test(text)) return "voting";
-    if (/已投票|已参与|已选择/.test(text)) return "voted";
-    if (/已结束|结束|已关闭|关闭|终止|过期/.test(text)) return "ended";
-    if (/已删除|不可见|屏蔽/.test(text)) return "danger";
-    return "default";
-  }
-
-  function renderStatusBadge(statusText, className = "topic-status-badge") {
-    const text = cleanTopicStatusText(statusText);
-    if (!text) return "";
-    return `<span class="${className} ${className}--${getTopicStatusClass(text)}">${escapeHtml(text)}</span>`;
-  }
-
-  function parseCountNumber(text) {
+  }  function parseCountNumber(text) {
     const value = normalizeText(text);
     if (!value || /^(点赞|收藏|转发|分享)$/.test(value)) return 0;
     const wan = value.match(/(-?\d+(?:\.\d+)?)\s*[万wW]/);
     if (wan) return Math.round(Number(wan[1]) * 10000);
     const m = value.match(/-?\d+(?:\.\d+)?/);
     return m ? Number(m[0]) : 0;
-  }
-
-  function getCommentLikeTotal(comment) {
-    const own = parseCountNumber(comment?.likeCount);
-    const child = (comment?.childComments || []).reduce((sum, c) => sum + parseCountNumber(c?.likeCount), 0);
-    return own + child;
-  }
-
-  function decorateTopicStatusBadges(root = document) {
-    for (const el of $$(".topic-title .detail-status", root)) {
-      const text = cleanTopicStatusText(el.textContent);
-      if (!text) continue;
-      el.textContent = text;
-      el.classList.add("xs-topic-status-badge", `xs-topic-status-badge--${getTopicStatusClass(text)}`);
-    }
-  }
-
-  // 提取名字文本，剔除内嵌徽章（.real-name、.author-cn）的文字，避免导出后显示"张三 实名"
+  }  // 提取名字文本，剔除内嵌徽章（.real-name、.author-cn）的文字，避免导出后显示"张三 实名"
   function cleanNameText(el) {
     if (!el) return "";
     const clone = el.cloneNode(true);
@@ -2485,112 +2192,6 @@
   }
 
 
-  const videoCaptureDone = new WeakSet();
-
-  function hasUsableVideoDownloadCandidate(container) {
-    const candidates = extractVideoUrlCandidates(container);
-    return candidates.some((item) =>
-      isLikelyDirectVideoUrl(item.url) ||
-      isLikelyHlsUrl(item.url) ||
-      item.kind === 'download'
-    );
-  }
-
-  function findVideoDownloadClickTarget(container) {
-    if (!container) return null;
-    const selectors = [
-      '.download-icon-item',
-      '.audit-btns-comment .left',
-      '.audit-btns-comment',
-      '[class*="download"]',
-      '[title*="下载"]'
-    ];
-    for (const selector of selectors) {
-      const nodes = $$(selector, container);
-      for (const node of nodes) {
-        const text = normalizeText(node.innerText || node.textContent || node.getAttribute('title') || '');
-        if (/下载/.test(text) || /download/i.test(node.className || '')) return node;
-      }
-    }
-    return null;
-  }
-
-  async function pollCapturedVideoUrls(sessionId, timeout = 4500) {
-    const start = Date.now();
-    let last = { urls: [], checks: [], hls: [] };
-    while (Date.now() - start < timeout) {
-      await sleep(160);
-      const res = await extensionMessage({ type: 'XS_VIDEO_CAPTURE_GET', sessionId });
-      if (res?.ok) {
-        last = res;
-        if ((res.urls || []).some((url) => /\/download\//i.test(url))) return res;
-      }
-    }
-    return last;
-  }
-
-  async function captureOneVideoDownloadByClick(container) {
-    if (!container || videoCaptureDone.has(container)) return '';
-    videoCaptureDone.add(container);
-
-    // 已有 m3u8 或下载链接时不需要触发真实下载按钮。
-    if (hasUsableVideoDownloadCandidate(container)) return '';
-
-    const clickTarget = findVideoDownloadClickTarget(container);
-    if (!clickTarget) return '';
-
-    const start = await extensionMessage({ type: 'XS_VIDEO_CAPTURE_START' });
-    if (!start?.ok || !start.sessionId) return '';
-
-    try {
-      log('尝试捕获视频下载链接：模拟点击“点击下载”（会立即取消真实下载）');
-      clickTarget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-      clickTarget.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-      clickTarget.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-
-      const captured = await pollCapturedVideoUrls(start.sessionId, 5200);
-      const url = (captured.urls || []).find((item) => /^https:\/\/imss-video(?:-sz)?\.huawei\.com\/download\//i.test(item));
-      if (url) {
-        container.setAttribute('data-xs-captured-video-url', url);
-        container.setAttribute('data-xs-video-download-url', url);
-        log(`已捕获视频下载链接：${url}`);
-        return url;
-      }
-      const check = (captured.checks || [])[0];
-      if (check) {
-        container.setAttribute('data-xs-video-check-url', check);
-        log(`仅捕获到视频校验链接，未捕获最终下载地址：${check}`);
-      }
-      return '';
-    } catch (error) {
-      log(`视频下载链接捕获失败：${error?.message || error}`);
-      return '';
-    } finally {
-      await extensionMessage({ type: 'XS_VIDEO_CAPTURE_STOP', sessionId: start.sessionId });
-    }
-  }
-
-  async function captureVideoDownloadsByClickForRoots(roots) {
-    const list = Array.isArray(roots) ? roots : [roots];
-    const containers = [];
-    for (const root of list) {
-      if (!root || !document.contains(root)) continue;
-      containers.push(...findVideoContainers(root));
-    }
-    const unique = Array.from(new Set(containers))
-      .filter((el) => el && document.contains(el) && !el.closest('.xs-exported-video'));
-    if (!unique.length) return;
-
-    let capturedCount = 0;
-    for (const container of unique) {
-      const url = await captureOneVideoDownloadByClick(container);
-      if (url) capturedCount++;
-      // 避免连续触发下载按钮造成页面/下载管理器压力。
-      if (url) await sleep(120);
-    }
-    if (capturedCount) log(`视频下载链接捕获完成：${capturedCount} 个`);
-  }
-
   const VIDEO_CONTROL_NOISE = new Set([
     '正在加载 视频播放器。', '正在加载 视频播放器', '播放视频', '播放', '暂停', '当前时间', '加载完成',
     '时长', '清晰', '高清', '流畅', '极速', '倍速', '播放速度', '静音', '全屏',
@@ -2884,14 +2485,6 @@
     const match = String(styleText || "").match(/width\s*:\s*([0-9]+(?:\.[0-9]+)?)%/i);
     return match ? `${match[1]}%` : "";
   }
-
-  function safePercentWidth(percentText) {
-    const match = String(percentText || "").match(/([0-9]+(?:\.[0-9]+)?)\s*%/);
-    if (!match) return "0%";
-    const value = Math.max(0, Math.min(100, Number(match[1])));
-    return `${value}%`;
-  }
-
   function parseVoteBlock() {
     const voteContainer = $("#detailTpicRight .vote-container");
     if (!voteContainer) return null;
@@ -3083,8 +2676,7 @@
   }
 
 
-  async function parsePostMeta(options = DEFAULT_EXPORT_OPTIONS) {
-    const compactMode = isCompactExport(options);
+  async function parsePostMeta() {
     try {
       const apiData = await fetchPostDetailApi();
       let dom = {
@@ -3111,14 +2703,12 @@
         attachments: [],
       };
 
-      // 精简模式只使用 API 数据，不读取页面上的积分、勋章、实名、官方认证、
-      // 置顶状态、来源链接、帖子操作数等补充信息。
-      if (!compactMode) {
-        try {
-          dom = { ...dom, ...(await parsePostMetaFromDom({ includeContent: false })) };
-        } catch (domError) {
-          log(`页面补充信息读取失败，继续使用 API 数据：${domError?.message || domError}`);
-        }
+      // API 是主数据源。读取 API 期间页面保持完全静止；之后只对 API 不提供的
+      // 补充信息（结构化字段、投票、活动状态、部分附件名称等）做页面读取。
+      try {
+        dom = { ...dom, ...(await parsePostMetaFromDom({ includeContent: false })) };
+      } catch (domError) {
+        log(`页面补充信息读取失败，继续使用 API 数据：${domError?.message || domError}`);
       }
 
       let contentHtml = buildApiContentHtml(
@@ -3126,95 +2716,70 @@
         apiData?.images || [],
         apiData?.videos || [],
         new Map(),
-        true,
-        compactMode
+        true
       );
 
-      // 全量模式在极少数特殊帖 API 正文为空时，才回退到原有 DOM 正文抓取；
-      // 精简模式严格保持“仅 API”。
-      if (!compactMode && !normalizeText(stripHtml(contentHtml)) && !(apiData?.images || []).length && !(apiData?.videos || []).length) {
+      // 极少数特殊帖 API 正文为空时，完整保留原 DOM 正文抓取作为补充。
+      if (!normalizeText(stripHtml(contentHtml)) && !(apiData?.images || []).length && !(apiData?.videos || []).length) {
         const fullDom = await parsePostMetaFromDom({ includeContent: true });
         contentHtml = fullDom.contentHtml;
       }
 
       const apiAuthor = normalizeText(apiData?.author?.maskName);
       const author = apiAuthor || dom.author || "";
-      const authorProfile = compactMode
-        ? {
-            name: author || "匿名用户",
-            userUrl: "",
-            avatar: absoluteUrl(apiData?.author?.faceUrl || ""),
-            scores: [],
-            medals: [],
-            isRealName: false,
-            isAuthor: false,
-            isOfficial: false,
-          }
-        : (dom.authorProfile || {
-            name: author,
-            userUrl: "",
-            avatar: "",
-            scores: [],
-            medals: [],
-            isRealName: false,
-            isAuthor: true,
-            isOfficial: false,
-          });
+      const authorProfile = dom.authorProfile || {
+        name: author || "匿名用户",
+        userUrl: "",
+        avatar: absoluteUrl(apiData?.author?.faceUrl || ""),
+        scores: [],
+        medals: [],
+        isRealName: false,
+        isAuthor: true,
+        isOfficial: false,
+      };
       if (!authorProfile.name) authorProfile.name = author;
-      if (!compactMode) authorProfile.isAuthor = true;
+      authorProfile.isAuthor = true;
 
       const sectionName = normalizeText(apiData?.sectionName);
-      const breadcrumb = compactMode
-        ? (sectionName ? [sectionName] : [])
-        : Array.from(new Set([...(dom.breadcrumb || []), sectionName].filter(Boolean)));
-      const structuredFields = compactMode
-        ? buildApiStructuredFields(apiData)
-        : mergeStructuredFields(dom.structuredFields, buildApiStructuredFields(apiData));
+      const breadcrumb = Array.from(new Set([...(dom.breadcrumb || []), sectionName].filter(Boolean)));
+      const structuredFields = mergeStructuredFields(dom.structuredFields, buildApiStructuredFields(apiData));
       const apiActivityRegistration = parseApiActivityRegistration(apiData?.fields);
-      const activityRegistration = compactMode
-        ? apiActivityRegistration
-        : mergeActivityRegistration(apiActivityRegistration, dom.activityRegistration);
+      const activityRegistration = mergeActivityRegistration(apiActivityRegistration, dom.activityRegistration);
       const apiPublishTime = formatApiTimestamp(apiData?.createTime ?? apiData?.publishTime ?? apiData?.publishTimestamp);
       const apiAttachments = extractAttachmentsFromApi(apiData, {
         ownerType: "post",
         ownerId: getPostUuid(),
         ownerLabel: "正文",
       });
-      const attachments = compactMode ? apiAttachments : mergeAttachmentLists(apiAttachments, dom.attachments);
+      const attachments = mergeAttachmentLists(apiAttachments, dom.attachments);
 
-      log(compactMode
-        ? "帖子正文已通过 API 获取；精简模式未读取页面补充信息"
-        : "帖子正文已通过 API 获取；页面 DOM 仅用于补充投票、状态和用户侧栏信息");
+      log("帖子正文已通过 API 获取；页面仅用于补充 API 未提供的字段与资源信息");
       return {
         ...dom,
         title: extractApiPostTitle(apiData) || dom.title,
         author,
         authorProfile,
-        publishTime: apiPublishTime || (compactMode ? "" : dom.publishTime),
-        browseCount: apiData?.viewCount == null ? (compactMode ? "" : dom.browseCount) : String(apiData.viewCount),
-        commentCount: apiData?.commentCount == null ? (compactMode ? "" : dom.commentCount) : String(apiData.commentCount),
+        publishTime: apiPublishTime || dom.publishTime,
+        browseCount: apiData?.viewCount == null ? dom.browseCount : String(apiData.viewCount),
+        commentCount: apiData?.commentCount == null ? dom.commentCount : String(apiData.commentCount),
         contentHtml,
         breadcrumb,
         structuredFields,
         activityRegistration,
-        vote: compactMode ? parseApiVote(apiData?.fields) : (dom.vote || parseApiVote(apiData?.fields)),
-        tip: compactMode ? "" : dom.tip,
-        status: compactMode ? "" : dom.status,
-        sourceInfo: compactMode ? null : dom.sourceInfo,
-        topicActions: compactMode ? null : dom.topicActions,
-        likeCount: firstApiCount(apiData, ["likeCount", "likeNum", "upCount", "supportCount"]) || (compactMode ? "" : dom.likeCount),
-        dislikeCount: firstApiCount(apiData, ["dislikeCount", "dislikeNum", "unlikeCount", "downCount", "treadCount", "opposeCount"]) || (compactMode ? "" : dom.dislikeCount),
+        vote: dom.vote || parseApiVote(apiData?.fields),
+        tip: dom.tip,
+        status: dom.status,
+        sourceInfo: dom.sourceInfo,
+        topicActions: dom.topicActions,
+        likeCount: firstApiCount(apiData, ["likeCount", "likeNum", "upCount", "supportCount"]) || dom.likeCount,
+        dislikeCount: firstApiCount(apiData, ["dislikeCount", "dislikeNum", "unlikeCount", "downCount", "treadCount", "opposeCount"]) || dom.dislikeCount,
         images: extractImagesFromHtml(contentHtml),
-        links: compactMode ? [] : extractLinksFromHtml(contentHtml),
+        links: extractLinksFromHtml(contentHtml),
         attachments,
         apiAuthorMaskId: apiData?.author?.maskId == null ? "" : String(apiData.author.maskId),
         apiDetail: apiData,
-        apiOnly: compactMode,
       };
     } catch (error) {
-      if (compactMode) {
-        throw new Error(`精简模式仅使用 API，但帖子详情 API 获取失败：${error?.message || error}`);
-      }
       log(`帖子详情 API 不可用，回退到原有 DOM 抓取：${error?.message || error}`);
       return parsePostMetaFromDom({ includeContent: true });
     }
@@ -3294,55 +2859,7 @@
     const box = document.createElement("div");
     box.innerHTML = html || "";
     return box.innerText || "";
-  }
-
-  async function expandChildComments(commentCard) {
-    const viewAll = $(".view-all-comment .view-all-text", commentCard);
-    if (!viewAll) return;
-    const beforeCount = $$(".child-comment-card", commentCard).length;
-    log(`展开楼中楼：${normalizeText(viewAll.textContent)}`);
-    viewAll.click();
-    await waitFor(
-      () => {
-        const afterCount = $$(".child-comment-card", commentCard).length;
-        return afterCount > beforeCount || $(".child-comment-pager", commentCard) || !$(".view-all-comment .view-all-text", commentCard);
-      },
-      { timeout: 10000, interval: 150, label: "楼中楼展开" }
-    );
-    await sleep(300);
-  }
-
-  async function collectChildComments(commentCard) {
-    await expandChildComments(commentCard);
-    const result = [];
-    const seen = new Set();
-
-    for (let guard = 0; guard < 30; guard++) {
-      // v1.15：楼中楼按父评论卡片批量触发懒加载，避免每条楼中楼都上下滚动。
-      await triggerLazyImages(commentCard, { force: true, maxSteps: 5, waitStable: true });
-      const cards = $$(".child-comment-card", commentCard);
-      for (const childCard of cards) {
-        const item = await parseChildComment(childCard);
-        const key = keyOfChildComment(item);
-        if (!seen.has(key)) {
-          seen.add(key);
-          result.push(item);
-        }
-      }
-
-      const next = $(".child-comment-pager .btn-next", commentCard);
-      if (!next || isDisabled(next)) break;
-
-      const oldSig = childPageSignature(commentCard);
-      log(`楼中楼下一页：已收集 ${result.length} 条`);
-      next.click();
-      await waitForChildPageChange(commentCard, oldSig);
-    }
-
-    return result;
-  }
-
-  async function parseCurrentCommentPage(pageNo) {
+  }  async function parseCurrentCommentPage(pageNo) {
     const cards = getCommentCards();
     log(`解析一级评论第 ${pageNo} 页：${cards.length} 条`);
     const comments = [];
@@ -3469,12 +2986,22 @@
 
   async function restoreReadingPosition(pos) {
     if (!pos) return;
-    await goToMainCommentPage(pos.page || 1);
-    await waitFor(() => getCommentCards().length > 0 || !$("#comment-pager, .comment-pager"), {
-      timeout: 8000,
-      interval: 120,
-      label: "恢复评论页",
-    });
+    const originalPage = pos.page || 1;
+    if (getCurrentMainPage() !== originalPage) {
+      await goToMainCommentPage(originalPage);
+      await waitFor(() => getCommentCards().length > 0 || !$("#comment-pager, .comment-pager"), {
+        timeout: 8000,
+        interval: 120,
+        label: "恢复评论页",
+      });
+    }
+
+    // 之前记录过精确滚动位置时直接恢复像素值：即使补充抓取完全没有移动过页面，
+    // 也不会因为锚点对齐而把用户本来正在看的位置偏移几十像素。
+    if (Number.isFinite(pos.scrollY)) {
+      window.scrollTo(0, pos.scrollY);
+      return;
+    }
 
     let target = null;
     if (pos.id) target = getCommentCards().find((card) => getTopCommentId(card) === pos.id) || null;
@@ -3485,8 +3012,6 @@
     if (target) {
       try { target.scrollIntoView({ block: "start", inline: "nearest", behavior: "auto" }); } catch (_) {}
       window.scrollBy(0, -90);
-    } else if (Number.isFinite(pos.scrollY)) {
-      window.scrollTo(0, pos.scrollY);
     }
   }
 
@@ -3608,25 +3133,19 @@
           label: "评论补充信息加载",
         });
         const cards = getCommentCards();
-        const profileRoots = cards.map((card) => getDirectChildByClass(card, "left") || $(".user-left", card)?.closest(".left")).filter(Boolean);
         const missingCards = cards.filter((card) => {
           const id = getTopCommentId(card);
           return id && !knownApiIds.has(String(id));
         });
-        // 积分、勋章、实名/官方/置顶等不在 API 中，继续沿用原有页面方式读取；
-        // 只批量预热左侧用户信息区，不再滚动加载 API 已提供的评论正文、附件或楼中楼。
-        await fastWarmCommentCards(profileRoots, { maxPositions: 8, delay: 20, waitStable: false, loadingTimeout: 360 });
-        await repairMissingLazyAssets(profileRoots, { maxRounds: 1, maxPositions: 10, delay: 24, stableTimeout: 420 });
-        // 置顶、实名等特殊评论可能只出现在页面 DOM，而不在常规评论 API 的 list 中。
-        // 仅对这些缺失卡片补充预热并读取完整正文，避免恢复旧版的全页反复滚动。
+        // API 已返回的评论：只静态读取当前已渲染的置顶标记等补充字段，不滚动、不预热、
+        // 不给页面节点打临时标记，页面保持不动。
+        // 置顶、实名等特殊评论可能只出现在页面 DOM 而不在常规评论 API 的 list 中；
+        // 只有这些 API 缺失的卡片才预热懒加载资源并读取完整正文/楼中楼，读取后恢复阅读位置。
         if (missingCards.length) {
           await fastWarmCommentCards(missingCards, { maxPositions: 6, delay: 24, waitStable: false, loadingTimeout: 460 });
           await repairMissingLazyAssets(missingCards, { maxRounds: 1, maxPositions: 10, delay: 30, stableTimeout: 560 });
         }
         for (const card of cards) {
-          const profileRoot = getDirectChildByClass(card, "left") || $(".user-left", card)?.closest(".left") || card;
-          annotateLoadedResourceSnapshot(profileRoot);
-          ensureSnapshotImages(profileRoot);
           const id = getTopCommentId(card);
           if (!id) continue;
 
@@ -3801,19 +3320,16 @@
     return dedupeApiReplies(replies);
   }
 
-  function mergeApiAuthorProfile(name, faceUrl, supplement, isAuthor, compactMode = false) {
-    if (compactMode) {
-      return {
-        name: name || "匿名用户",
-        userUrl: "",
-        avatar: absoluteUrl(faceUrl || ""),
-        scores: [],
-        medals: [],
-        isRealName: false,
-        isAuthor: false,
-        isOfficial: false,
-      };
-    }
+  function isApiCommentPinned(comment) {
+    const fields = ["isPinned", "isTop", "isSticky", "isSetTop", "isTopComment", "isTopFlag", "topFlag", "pinned", "sticky", "setTop", "topped"];
+    return fields.some((key) => {
+      const value = comment?.[key];
+      if (value === true || value === 1) return true;
+      return typeof value === "string" && /^(?:true|1|yes|y)$/i.test(value.trim());
+    });
+  }
+
+  function mergeApiAuthorProfile(name, faceUrl, supplement, isAuthor) {
     const source = supplement?.authorProfile || {};
     return {
       ...source,
@@ -3828,17 +3344,16 @@
     };
   }
 
-  function convertApiReply(reply, parentComment, emojiMap, authorMaskId, compactMode = false) {
+  function convertApiReply(reply, parentComment, emojiMap, authorMaskId) {
     const author = normalizeText(reply?.maskName) || "匿名用户";
     const maskId = reply?.maskId == null ? "" : String(reply.maskId);
-    const isAuthor = !compactMode && Boolean(authorMaskId && maskId && maskId === String(authorMaskId));
+    const isAuthor = Boolean(authorMaskId && maskId && maskId === String(authorMaskId));
     const contentHtml = buildApiContentHtml(
       reply?.content || "",
       parentComment?.images || [],
       parentComment?.videos || [],
       emojiMap,
-      false,
-      compactMode
+      false
     );
     const ownerId = reply?.commentReplyId == null ? `${author}|${reply?.createTime || ""}` : String(reply.commentReplyId);
     const attachments = extractAttachmentsFromApi(reply, {
@@ -3858,17 +3373,17 @@
       isOfficial: false,
       contentHtml,
       images: extractImagesFromHtml(contentHtml),
-      links: compactMode ? [] : extractLinksFromHtml(contentHtml),
+      links: extractLinksFromHtml(contentHtml),
       attachments,
       sortTime: apiTimestampMs(reply?.createTime),
     };
   }
 
-  function convertApiTopComment(comment, replies, emojiMap, authorMaskId, supplement, compactMode = false) {
+  function convertApiTopComment(comment, replies, emojiMap, authorMaskId, supplement) {
     const id = comment?.commentId == null ? "" : String(comment.commentId);
-    const author = normalizeText(comment?.maskName) || (!compactMode ? supplement?.author : "") || "匿名用户";
+    const author = normalizeText(comment?.maskName) || supplement?.author || "匿名用户";
     const maskId = comment?.maskId == null ? "" : String(comment.maskId);
-    const isAuthor = !compactMode && Boolean(
+    const isAuthor = Boolean(
       supplement?.isAuthor ||
       (authorMaskId && maskId && maskId === String(authorMaskId))
     );
@@ -3877,11 +3392,10 @@
       comment?.images || [],
       comment?.videos || [],
       emojiMap,
-      true,
-      compactMode
+      true
     );
     const childComments = (replies || [])
-      .map((reply) => convertApiReply(reply, comment, emojiMap, authorMaskId, compactMode))
+      .map((reply) => convertApiReply(reply, comment, emojiMap, authorMaskId))
       .sort((a, b) => {
         const aa = Number.isFinite(a.sortTime) ? a.sortTime : Number.MAX_SAFE_INTEGER;
         const bb = Number.isFinite(b.sortTime) ? b.sortTime : Number.MAX_SAFE_INTEGER;
@@ -3892,25 +3406,26 @@
       ownerType: "comment",
       ownerId: id,
       ownerLabel: formatApiFloor(comment?.floor) || "一级评论",
-    }), compactMode ? [] : supplement?.attachments);
+    }), supplement?.attachments);
     return {
       id,
-      floor: formatApiFloor(comment?.floor) || (!compactMode ? supplement?.floor : "") || "",
+      floor: formatApiFloor(comment?.floor) || supplement?.floor || "",
       author,
-      maskId: maskId || (!compactMode ? supplement?.maskId : "") || "",
-      userUrl: compactMode ? "" : (supplement?.userUrl || ""),
-      authorProfile: mergeApiAuthorProfile(author, comment?.faceUrl, compactMode ? null : supplement, isAuthor, compactMode),
-      time: formatApiTimestamp(comment?.createTime) || (!compactMode ? supplement?.time : "") || "",
+      maskId: maskId || supplement?.maskId || "",
+      userUrl: supplement?.userUrl || "",
+      authorProfile: mergeApiAuthorProfile(author, comment?.faceUrl, supplement, isAuthor),
+      time: formatApiTimestamp(comment?.createTime) || supplement?.time || "",
       likeCount: firstApiCount(comment, ["likeCount", "likeNum", "upCount", "supportCount"]),
       dislikeCount: firstApiCount(comment, ["dislikeCount", "dislikeNum", "unlikeCount", "downCount", "treadCount", "opposeCount"]),
       replyCount: String(Math.max(replyCount, childComments.length)),
       isAuthor,
-      isRealName: compactMode ? false : Boolean(supplement?.isRealName),
-      isOfficial: compactMode ? false : Boolean(supplement?.isOfficial),
-      isPinned: compactMode ? false : Boolean(supplement?.isPinned),
+      isRealName: Boolean(supplement?.isRealName),
+      isOfficial: Boolean(supplement?.isOfficial),
+      // 置顶标记以页面为准（API 若返回明确的置顶字段也一并识别），不能因为走 API 而丢失。
+      isPinned: Boolean(isApiCommentPinned(comment) || supplement?.isPinned),
       contentHtml,
       images: extractImagesFromHtml(contentHtml),
-      links: compactMode ? [] : extractLinksFromHtml(contentHtml),
+      links: extractLinksFromHtml(contentHtml),
       attachments,
       childComments,
       sortTime: apiTimestampMs(comment?.createTime),
@@ -4080,8 +3595,7 @@
     return [...pinned.map((item) => item.comment), ...regular];
   }
 
-  async function collectAllCommentsFromApi(post, options = DEFAULT_EXPORT_OPTIONS) {
-    const compactMode = isCompactExport(options);
+  async function collectAllCommentsFromApi(post) {
     setStepProgress("comments", "通过 API 获取评论…", 2);
     const { comments: rawComments, emojiMap } = await fetchAllCommentsApiRaw();
     const replyMap = new Map();
@@ -4094,12 +3608,10 @@
       setStepProgress("comments", `API 楼中楼 ${completed}/${rawComments.length}`, 58 + (completed / Math.max(1, rawComments.length)) * 22);
     });
 
-    // 全量模式沿用原方式轻量补充 API 不提供的积分、勋章、实名/官方/置顶等信息，
-    // 并将只出现在页面 DOM 中的特殊评论补回；精简模式仍严格跳过 DOM。
+    // API 拉取阶段页面完全静止。主体数据到齐后，再补充 API 不提供的置顶标记、
+    // 用户资料徽章等页面信息，并把只出现在页面的特殊评论对账补回。
     const apiCommentIds = new Set(rawComments.map((comment) => comment?.commentId == null ? "" : String(comment.commentId)).filter(Boolean));
-    const domResult = !compactMode
-      ? await collectDomCommentSupplements(apiCommentIds)
-      : { supplements: new Map(), recoveredComments: new Map() };
+    const domResult = await collectDomCommentSupplements(apiCommentIds);
     const supplements = domResult.supplements;
     const authorMaskId = post?.apiAuthorMaskId || post?.apiDetail?.author?.maskId || "";
     const seen = new Set();
@@ -4114,8 +3626,7 @@
         replyMap.get(id) || [],
         emojiMap,
         authorMaskId,
-        compactMode ? null : supplements.get(id),
-        compactMode
+        supplements.get(id)
       ));
     }
 
@@ -4126,21 +3637,17 @@
     }
     const merged = mergeUniqueTopComments(converted, recovered);
     const recoveredText = recovered.length ? `，页面补回 ${recovered.length} 条` : "";
-    setStepProgress("comments", `API 已获取 ${converted.length} 条一级评论${recoveredText}${compactMode ? "（精简模式）" : ""}`, 98);
+    setStepProgress("comments", `API 已获取 ${converted.length} 条一级评论${recoveredText}`, 98);
     return ensureCommentFloorsByTime(merged);
   }
 
-  async function collectAllComments(post, options = DEFAULT_EXPORT_OPTIONS) {
-    const compactMode = isCompactExport(options);
+  async function collectAllComments(post) {
     try {
       if (!getPostUuid()) throw new Error("未找到帖子 uuid");
-      const comments = await collectAllCommentsFromApi(post, options);
+      const comments = await collectAllCommentsFromApi(post);
       log(`评论已通过 API 获取：${comments.length} 条一级评论`);
       return comments;
     } catch (error) {
-      if (compactMode) {
-        throw new Error(`精简模式仅使用 API，但评论 API 获取失败：${error?.message || error}`);
-      }
       log(`评论 API 不可用，回退到原有 DOM 抓取：${error?.message || error}`);
       setStepProgress("comments", "API 不可用，切换原有页面抓取…", 0);
       return ensureCommentFloorsByTime(await collectAllCommentsFromDom());
@@ -4261,7 +3768,7 @@
         } catch (_) {}
       }
 
-      log(`图片内嵌失败，保留原链接：${abs}（bg: ${bgResult?.error ?? "无响应"}）`);
+      log(`图片获取失败，将在 Markdown 中标注未能离线保存：${abs}（bg: ${bgResult?.error ?? "无响应"}）`);
       return abs;
     })();
 
@@ -4278,207 +3785,11 @@
     }
   }
 
-  const videoDataUrlCache = new Map();
-  const videoProbeCache = new Map();
-
-  function formatMegabytes(bytes, digits = 1) {
-    const value = Number(bytes || 0) / 1024 / 1024;
-    return `${value.toFixed(value >= 100 ? 0 : digits)}MB`;
-  }
-
-  function inferVideoMimeForPage(url, headerMime = "") {
-    const header = String(headerMime || "").split(";")[0].trim().toLowerCase();
-    if (header.startsWith("video/")) return header;
-    const clean = String(url || "").split("?")[0].split("#")[0].toLowerCase();
-    if (clean.endsWith(".webm")) return "video/webm";
-    if (clean.endsWith(".ogg") || clean.endsWith(".ogv")) return "video/ogg";
-    if (clean.endsWith(".mov")) return "video/quicktime";
-    if (clean.endsWith(".m4v")) return "video/x-m4v";
-    return "video/mp4";
-  }
-
-  function getResponseDeclaredSize(response) {
-    const contentRange = String(response?.headers?.get("content-range") || "");
-    const rangeMatch = contentRange.match(/\/(\d+)\s*$/);
-    if (rangeMatch) {
-      const total = Number(rangeMatch[1]);
-      if (Number.isFinite(total) && total >= 0) return total;
-    }
-    const length = Number(response?.headers?.get("content-length") || 0);
-    return Number.isFinite(length) && length > 0 ? length : 0;
-  }
-
-  function makeVideoTooLargeError(bytes, maxBytes) {
-    const error = new Error(`文件过大：${formatMegabytes(bytes)}，超过上限 ${formatMegabytes(maxBytes, 0)}`);
-    error.code = "VIDEO_TOO_LARGE";
-    error.bytes = Number(bytes || 0);
-    error.maxBytes = Number(maxBytes || 0);
-    return error;
-  }
-
-  function blobToDataUrl(blob) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(reader.error || new Error("FileReader failed"));
-      reader.readAsDataURL(blob);
-    });
-  }
-
-  async function responseToLimitedBlob(response, maxBytes, mime) {
-    const declared = getResponseDeclaredSize(response);
-    if (maxBytes > 0 && declared > maxBytes) {
-      try { await response.body?.cancel(); } catch (_) {}
-      throw makeVideoTooLargeError(declared, maxBytes);
-    }
-
-    if (!response.body?.getReader) {
-      const blob = await response.blob();
-      if (maxBytes > 0 && blob.size > maxBytes) throw makeVideoTooLargeError(blob.size, maxBytes);
-      return blob.type?.startsWith("video/") ? blob : new Blob([blob], { type: mime });
-    }
-
-    const reader = response.body.getReader();
-    const chunks = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value?.byteLength) continue;
-        total += value.byteLength;
-        if (maxBytes > 0 && total > maxBytes) {
-          try { await reader.cancel("video too large"); } catch (_) {}
-          throw makeVideoTooLargeError(total, maxBytes);
-        }
-        chunks.push(value);
-      }
-    } finally {
-      try { reader.releaseLock(); } catch (_) {}
-    }
-    return new Blob(chunks, { type: mime });
-  }
-
-  async function fetchVideoAsDataUrlInPage(url, maxBytes = 0) {
-    const abs = absoluteUrl(url);
-    const attempts = [
-      { credentials: "omit", cache: "force-cache" },
-      { credentials: "omit", cache: "reload" },
-      { credentials: "include", cache: "force-cache" },
-    ];
-    let lastError = null;
-    for (const opt of attempts) {
-      try {
-        const response = await fetch(abs, {
-          method: "GET",
-          mode: "cors",
-          credentials: opt.credentials,
-          cache: opt.cache,
-          redirect: "follow",
-          headers: { Accept: "video/mp4,video/webm,video/ogg,application/octet-stream,*/*;q=0.8" },
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const responseType = String(response.headers.get("content-type") || "").toLowerCase();
-        if (/mpegurl|m3u8/.test(responseType)) {
-          try { await response.body?.cancel(); } catch (_) {}
-          throw new Error("接口返回 HLS 播放列表而非完整视频文件");
-        }
-        const mime = inferVideoMimeForPage(abs, response.headers.get("content-type"));
-        const blob = await responseToLimitedBlob(response, maxBytes, mime);
-        return { ok: true, dataUrl: await blobToDataUrl(blob), bytes: blob.size, mime };
-      } catch (error) {
-        if (error?.code === "VIDEO_TOO_LARGE") throw error;
-        lastError = error;
-      }
-    }
-    throw lastError || new Error("页面内 fetch 视频失败");
-  }
-
-  async function probeVideoSize(url) {
-    const abs = absoluteUrl(url);
-    if (!abs) return { ok: false, known: false, bytes: 0 };
-    if (videoProbeCache.has(abs)) return videoProbeCache.get(abs);
-    const promise = extensionMessage({
-      type: "XS_PROBE_MEDIA_SIZE",
-      url: abs,
-      pageUrl: location.href,
-    }).then((result) => result?.ok
-      ? { ok: true, known: Boolean(result.known), bytes: Number(result.bytes || 0), mime: result.mime || "" }
-      : { ok: false, known: false, bytes: 0, error: result?.error || "探测失败" });
-    videoProbeCache.set(abs, promise);
-    return promise;
-  }
-
-  async function videoToDataUrl(url, maxBytes) {
-    const abs = absoluteUrl(url);
-    if (!abs || abs.startsWith("blob:")) return { ok: false, reason: "invalid", error: "无有效视频地址" };
-    if (abs.startsWith("data:video/")) return { ok: true, dataUrl: abs, bytes: 0 };
-    const cacheKey = `${abs}\u0000${Number(maxBytes || 0)}`;
-    if (videoDataUrlCache.has(cacheKey)) return videoDataUrlCache.get(cacheKey);
-
-    const promise = (async () => {
-      log(`检查并内嵌完整视频：${abs}`);
-
-      // 先通过扩展后台进行 HEAD/Range 探测；已知超限时不会开始下载正文。
-      if (maxBytes > 0) {
-        const probe = await probeVideoSize(abs);
-        if (probe.ok && probe.known && probe.bytes > maxBytes) {
-          log(`视频超过保护上限，未开始下载：${formatMegabytes(probe.bytes)} > ${formatMegabytes(maxBytes, 0)}`);
-          return { ok: false, reason: "too_large", bytes: probe.bytes, maxBytes };
-        }
-      }
-
-      // 页面下载采用流式计数；即使服务端不返回 Content-Length，也会在越过阈值后立即取消。
-      try {
-        const result = await fetchVideoAsDataUrlInPage(abs, maxBytes);
-        log(`视频已完整内嵌（${formatMegabytes(result.bytes)}）：${abs}`);
-        return result;
-      } catch (pageError) {
-        if (pageError?.code === "VIDEO_TOO_LARGE") {
-          return { ok: false, reason: "too_large", bytes: pageError.bytes, maxBytes };
-        }
-        log(`页面内下载视频失败，尝试后台下载：${pageError?.message || pageError}`);
-      }
-
-      const result = await extensionMessage({
-        type: "XS_FETCH_VIDEO_AS_DATA_URL",
-        url: abs,
-        pageUrl: location.href,
-        maxBytes,
-      });
-      if (result?.ok && result.dataUrl) {
-        log(`视频已完整内嵌${result.bytes ? `（${formatMegabytes(result.bytes)}）` : ""}：${abs}`);
-        return { ok: true, dataUrl: result.dataUrl, bytes: Number(result.bytes || 0), mime: result.mime || "video/mp4" };
-      }
-      if (result?.code === "VIDEO_TOO_LARGE") {
-        return { ok: false, reason: "too_large", bytes: Number(result.bytes || 0), maxBytes: Number(result.maxBytes || maxBytes) };
-      }
-      log(`视频内嵌失败：${abs}（${result?.error || "无响应"}）`);
-      return { ok: false, reason: "failed", error: result?.error || "视频下载或内嵌失败" };
-    })();
-
-    videoDataUrlCache.set(cacheKey, promise);
-    return promise;
-  }
-
-  function getVideoCardSource(card) {
-    const direct = absoluteUrl(card?.getAttribute("data-xs-video-download-url") || "");
-    const source = absoluteUrl(card?.getAttribute("data-xs-video-url") || "");
-    if (isLikelyDirectVideoUrl(direct)) return direct;
-    if (isLikelyDirectVideoUrl(source)) return source;
-    const derived = deriveDownloadUrlFromVideoUrl(direct || source);
-    if (derived) return derived;
-    if (direct && !isLikelyHlsUrl(direct)) return direct;
-    if (source && !isLikelyHlsUrl(source)) return source;
-    return "";
-  }
-
   function readVideoCardMeta(card) {
     return {
       title: normalizeText($(".xs-video-title", card)?.textContent) || "这里有一个视频",
       intro: normalizeText($(".xs-video-intro", card)?.textContent),
       poster: absoluteUrl($(".xs-video-poster img", card)?.getAttribute("src") || $("video", card)?.getAttribute("poster") || ""),
-      source: getVideoCardSource(card),
     };
   }
 
@@ -4511,20 +3822,9 @@
     `;
   }
 
-  let activeVideoEmbedStats = null;
-
-  function collectVideoUrlsFromHtml(html) {
-    if (!html) return [];
-    const box = document.createElement("div");
-    box.innerHTML = html;
-    return Array.from(new Set($$(".xs-exported-video", box).map(getVideoCardSource).filter(Boolean)));
-  }
-
-  async function embedVideosInHtml(html, options = DEFAULT_EXPORT_OPTIONS) {
+  // 本扩展只导出 Markdown 与图片：视频只保留封面，封面走普通图片落盘规则。
+  async function embedVideosInHtml(html) {
     if (!html) return html;
-    const exportVideo = options?.exportVideo !== false;
-    const maxSizeMB = normalizeVideoMaxSizeMB(options?.videoMaxSizeMB);
-    const maxBytes = maxSizeMB * 1024 * 1024;
     const box = document.createElement("div");
     box.innerHTML = html;
     cleanupExportedVideoArtifacts(box);
@@ -4532,49 +3832,14 @@
       if (!video.closest(".xs-exported-video")) video.remove();
     });
 
-    for (const card of $$(".xs-exported-video", box)) {
+    const cards = $$(".xs-exported-video", box);
+    let processed = 0;
+    for (const card of cards) {
       const meta = readVideoCardMeta(card);
       meta.poster = await embedVideoPoster(meta.poster);
-      if (activeVideoEmbedStats) activeVideoEmbedStats.processed += 1;
-
-      if (!exportVideo) {
-        renderVideoCardCoverOnly(card, meta);
-        if (activeVideoEmbedStats) activeVideoEmbedStats.coverOnly += 1;
-      } else if (!meta.source) {
-        renderVideoCardCoverOnly(card, meta, "未从 API 获得可下载的视频地址，已保留封面。");
-        if (activeVideoEmbedStats) activeVideoEmbedStats.failed += 1;
-      } else {
-        const result = await videoToDataUrl(meta.source, maxBytes);
-        if (result.ok && String(result.dataUrl || "").startsWith("data:video/")) {
-          card.innerHTML = `
-            <div class="xs-video-title">${escapeHtml(meta.title)}</div>
-            <video class="xs-video-player" controls playsinline preload="metadata" src="${escapeHtml(result.dataUrl)}"${meta.poster ? ` poster="${escapeHtml(meta.poster)}"` : ""}></video>
-            ${meta.intro ? `<div class="xs-video-intro">${escapeHtml(meta.intro)}</div>` : ""}
-          `;
-          clearVideoSourceAttributes(card);
-          card.setAttribute("data-xs-video-embedded", "true");
-          if (activeVideoEmbedStats) activeVideoEmbedStats.embedded += 1;
-        } else if (result.reason === "too_large") {
-          const actualText = result.bytes > 0 ? `大小约 ${formatMegabytes(result.bytes)}，` : "";
-          const message = `视频${actualText}超过设置上限 ${maxSizeMB}MB，已自动跳过，仅保留封面。`;
-          renderVideoCardCoverOnly(card, meta, message);
-          card.setAttribute("data-xs-video-skipped", "too-large");
-          if (activeVideoEmbedStats) {
-            activeVideoEmbedStats.skippedLarge += 1;
-            activeVideoEmbedStats.skippedItems.push({ title: meta.title, bytes: Number(result.bytes || 0), limitMB: maxSizeMB });
-          }
-          setStepProgress("images", `已跳过超限视频：${meta.title}（上限 ${maxSizeMB}MB）`, 100);
-        } else {
-          renderVideoCardCoverOnly(card, meta, "视频下载或内嵌失败，已保留封面；可返回原帖播放。");
-          if (activeVideoEmbedStats) activeVideoEmbedStats.failed += 1;
-        }
-      }
-
-      if (activeVideoEmbedStats) {
-        const { processed, total, skippedLarge } = activeVideoEmbedStats;
-        const skipText = skippedLarge ? ` · 超限跳过 ${skippedLarge}` : "";
-        setStepProgress("images", `${exportVideo ? "内嵌视频" : "处理视频封面"} ${processed}/${Math.max(1, total)}${skipText}`, 100);
-      }
+      processed += 1;
+      renderVideoCardCoverOnly(card, meta);
+      setStepProgress("images", `处理视频封面 ${processed}/${Math.max(1, cards.length)}`, 100);
     }
     return box.innerHTML;
   }
@@ -4606,16 +3871,8 @@
 
   function collectAllImageUrlsForProgress(data) {
     const urls = [];
-    const addProfile = (profile) => {
-      if (!profile) return;
-      if (profile.avatar) urls.push(absoluteUrl(profile.avatar));
-      for (const score of profile.scores || []) if (score.bg) urls.push(absoluteUrl(score.bg));
-      for (const medal of profile.medals || []) if (medal.src) urls.push(absoluteUrl(medal.src));
-    };
-    addProfile(data.post.authorProfile);
     urls.push(...collectImageUrlsFromHtml(data.post.contentHtml));
     for (const comment of data.comments || []) {
-      addProfile(comment.authorProfile);
       urls.push(...collectImageUrlsFromHtml(comment.contentHtml));
       for (const child of comment.childComments || []) urls.push(...collectImageUrlsFromHtml(child.contentHtml));
     }
@@ -4663,28 +3920,6 @@
     return box.innerHTML;
   }
 
-  async function embedUserProfileImages(profile) {
-    if (!profile) return profile;
-    if (profile.avatar) profile.avatar = await trackedImageToDataUrl(profile.avatar);
-    if (Array.isArray(profile.scores)) {
-      const CONCURRENCY = 8;
-      for (let i = 0; i < profile.scores.length; i += CONCURRENCY) {
-        await Promise.all(profile.scores.slice(i, i + CONCURRENCY).map(async score => {
-          if (score.bg) score.bg = await trackedImageToDataUrl(score.bg);
-        }));
-      }
-    }
-    if (Array.isArray(profile.medals)) {
-      const CONCURRENCY = 8;
-      for (let i = 0; i < profile.medals.length; i += CONCURRENCY) {
-        await Promise.all(profile.medals.slice(i, i + CONCURRENCY).map(async medal => {
-          if (medal.src) medal.src = await trackedImageToDataUrl(medal.src);
-        }));
-      }
-    }
-    return profile;
-  }
-
   async function runLimited(items, limit, worker) {
     const list = Array.from(items || []);
     let index = 0;
@@ -4697,2520 +3932,37 @@
     await Promise.all(workers);
   }
 
-  async function embedAllImages(data, options = DEFAULT_EXPORT_OPTIONS) {
+  async function embedAllImages(data) {
     const urls = collectAllImageUrlsForProgress(data);
-    const htmlPartsBefore = [data.post.contentHtml || ''];
-    for (const comment of data.comments || []) {
-      htmlPartsBefore.push(comment.contentHtml || '');
-      for (const child of comment.childComments || []) htmlPartsBefore.push(child.contentHtml || '');
-    }
-    const videoTotal = htmlPartsBefore.reduce((sum, html) => sum + ((String(html).match(/xs-exported-video/g) || []).length), 0);
-    const exportVideo = options.exportVideo !== false;
-    activeVideoEmbedStats = {
-      total: videoTotal,
-      processed: 0,
-      embedded: 0,
-      failed: 0,
-      coverOnly: 0,
-      skippedLarge: 0,
-      skippedItems: [],
-      maxSizeMB: normalizeVideoMaxSizeMB(options.videoMaxSizeMB),
-      mode: exportVideo ? 'full' : 'cover',
-    };
-
     initImgProgress(urls.length);
-    setStepRunning("images", `图片 ${urls.length} 个${videoTotal ? ` · 视频 ${videoTotal} 个` : ''}`, 0);
-    log(`开始内嵌资源：图片 ${urls.length} 个；视频 ${videoTotal} 个（${exportVideo ? '完整内嵌' : '仅封面'}）`);
+    setStepRunning("images", `图片 ${urls.length} 个`, 0);
+    log(`开始获取资源：图片 ${urls.length} 个`);
 
     await runLimited(urls, 8, async (url) => {
       await trackedImageToDataUrl(url);
     });
 
-    await embedUserProfileImages(data.post.authorProfile);
-    data.post.contentHtml = await embedImagesInHtml(data.post.contentHtml);
-    data.post.contentHtml = await embedVideosInHtml(data.post.contentHtml, options);
+    data.post.contentHtml = await embedVideosInHtml(await embedImagesInHtml(data.post.contentHtml));
     for (const comment of data.comments) {
-      await embedUserProfileImages(comment.authorProfile);
-      comment.contentHtml = await embedImagesInHtml(comment.contentHtml);
-      comment.contentHtml = await embedVideosInHtml(comment.contentHtml, options);
+      comment.contentHtml = await embedVideosInHtml(await embedImagesInHtml(comment.contentHtml));
       for (const child of comment.childComments || []) {
-        child.contentHtml = await embedImagesInHtml(child.contentHtml);
-        child.contentHtml = await embedVideosInHtml(child.contentHtml, options);
+        child.contentHtml = await embedVideosInHtml(await embedImagesInHtml(child.contentHtml));
       }
     }
 
-    const imageResults = await Promise.all(urls.map(async (url) => {
+    const results = await Promise.all(urls.map(async (url) => {
       try {
         const value = await imageDataUrlCache.get(url);
-        return String(value || '').startsWith('data:');
+        return String(value || "").startsWith("data:");
       } catch (_) {
         return false;
       }
     }));
-    const embedded = imageResults.filter(Boolean).length;
+    const embedded = results.filter(Boolean).length;
     const failed = Math.max(0, urls.length - embedded);
-    const childCount = (data.comments || []).reduce((sum, c) => sum + ((c.childComments || []).length), 0);
-    const videoStats = { ...activeVideoEmbedStats };
-    data.resourceStats = {
-      images: { total: urls.length, embedded, failed },
-      comments: { top: (data.comments || []).length, child: childCount },
-      videos: videoStats,
-    };
-
-    const videoStatus = videoTotal
-      ? (exportVideo
-          ? `；视频 ${videoStats.embedded}/${videoTotal} 完整内嵌${videoStats.skippedLarge ? `，超限跳过 ${videoStats.skippedLarge}` : ''}${videoStats.failed ? `，失败 ${videoStats.failed}` : ''}`
-          : `；视频 ${videoTotal} 个仅封面`)
-      : '';
-    setStepDone("images", `${failed ? `${embedded}/${urls.length} 张图片，失败 ${failed}` : `${embedded} 张图片`}${videoStatus}`);
-    log(`资源处理完成：图片 ${embedded}/${urls.length}；视频完整内嵌 ${videoStats.embedded || 0}/${videoTotal}；超限跳过 ${videoStats.skippedLarge || 0}`);
-    activeVideoEmbedStats = null;
+    setStepDone("images", failed ? `${embedded}/${urls.length} 张图片，失败 ${failed}` : `${embedded} 张图片`);
+    log(`资源处理完成：图片 ${embedded}/${urls.length}`);
     return data;
-  }
-
-  function renderUserSidebar(profile, fallbackName = "", options = DEFAULT_EXPORT_OPTIONS) {
-    const name = profile?.name || fallbackName || "匿名用户";
-    if (isCompactExport(options)) {
-      const avatarNode = profile?.avatar
-        ? `<img class="avatar" src="${escapeHtml(profile.avatar)}" alt="${escapeHtml(name)}">`
-        : `<div class="avatar avatar-placeholder">${escapeHtml(name.slice(0, 1) || "?")}</div>`;
-      return `<aside class="user-side">
-        ${avatarNode}
-        <div class="side-name-row"><span class="side-name">${escapeHtml(name)}</span></div>
-      </aside>`;
-    }
-    const avatarNode = profile?.avatar
-      ? `<img class="avatar" src="${escapeHtml(profile.avatar)}" alt="${escapeHtml(name)}">`
-      : `<div class="avatar avatar-placeholder">${escapeHtml(name.slice(0, 1) || "?")}</div>`;
-    const avatar = profile?.userUrl
-      ? `<a class="avatar-link" href="${escapeHtml(profile.userUrl)}" target="_blank" rel="noreferrer noopener" title="打开用户主页">${avatarNode}</a>`
-      : avatarNode;
-    const nameLink = profile?.userUrl
-      ? `<a class="side-name" href="${escapeHtml(profile.userUrl)}" target="_blank" rel="noreferrer noopener">${escapeHtml(name)}</a>`
-      : `<span class="side-name">${escapeHtml(name)}</span>`;
-    const officialIcon = profile?.isOfficial ? renderOfficialIcon() : "";
-    const sideBadges = [profile?.isAuthor ? ["楼主", "author"] : null, profile?.isRealName ? ["实名", "real"] : null]
-      .filter(Boolean)
-      .map(([b, type]) => renderBadge(b, `side-badge badge-${type}`))
-      .join("");
-    const nameHtml = `<div class="side-name-row">${nameLink}${officialIcon}${sideBadges}</div>`;
-    const scores = (profile?.scores || []).map((s) => {
-      const hasBg = Boolean(s.bg);
-      const bgStyle = hasBg ? ` style="background-image:linear-gradient(90deg, rgba(255,255,255,.18), rgba(255,255,255,.04)), url('${escapeHtml(s.bg)}')"` : "";
-      const bgAttr = hasBg ? ` data-original-bg="${escapeHtml(s.bg)}"` : "";
-      return `<div class="score-line${hasBg ? " score-line-bg" : ""}${s.kind === "friendly" ? " score-line-friendly" : ""}"${bgStyle}${bgAttr}><span>${escapeHtml(s.label)}</span><b>${escapeHtml(s.value)}</b></div>`;
-    }).join("");
-    const medals = (profile?.medals || []).slice(0, 12).map((m) => {
-      const img = m.src ? `<img src="${escapeHtml(m.src)}" alt="${escapeHtml(m.title || "medal")}">` : "";
-      return m.href ? `<a href="${escapeHtml(m.href)}" target="_blank" rel="noreferrer noopener">${img}</a>` : img;
-    }).join("");
-    return `<aside class="user-side">
-      ${avatar}
-      ${nameHtml}
-      ${scores ? `<div class="score-box">${scores}</div>` : ""}
-      ${medals ? `<div class="medals-box">${medals}</div>` : ""}
-    </aside>`;
-  }
-
-  function renderOfficialIcon() {
-    return `<span class="official-icon" title="官方认证用户" aria-label="官方认证用户">
-      <svg viewBox="0 0 16 16" width="15.33" height="15.33" aria-hidden="true" focusable="false">
-        <circle cx="8" cy="8" r="7" fill="#2f80ed"></circle>
-        <path d="M4.7 8.1 6.9 10.3 11.5 5.6" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
-      </svg>
-    </span>`;
-  }
-
-  function renderBadge(text, extraClass = "") {
-    return `<span class="badge ${extraClass}">${escapeHtml(text)}</span>`;
-  }
-
-  function renderPostSource(sourceInfo) {
-    if (!sourceInfo) return "";
-    const { text, href, linkText } = sourceInfo;
-    const link = href
-      ? `<a class="xs-source-link" href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">${escapeHtml(linkText)}</a>`
-      : "";
-    return `<div class="xs-source"><span class="xs-source-icon">↗</span><span class="xs-source-text">${escapeHtml(text)}</span>${link}</div>`;
-  }
-
-  function renderBreadcrumb(breadcrumb, options = DEFAULT_EXPORT_OPTIONS) {
-    if (!breadcrumb || !breadcrumb.length) return "";
-    if (isCompactExport(options)) {
-      return `<div class="xs-breadcrumb"><span>分区：${escapeHtml(breadcrumb.join(" / "))}</span></div>`;
-    }
-    return `<div class="xs-breadcrumb">${breadcrumb.map((t) => `<span class="badge badge-category">${escapeHtml(t)}</span>`).join(`<span class="xs-breadcrumb-sep">›</span>`)}</div>`;
-  }
-
-  function renderStructuredFields(sf, options = DEFAULT_EXPORT_OPTIONS) {
-    if (!sf) return "";
-    const compactMode = isCompactExport(options);
-    const parts = [];
-    // 类型标签 + 截止时间
-    if (sf.typeLabel || sf.deadline) {
-      const label = sf.typeLabel
-        ? (compactMode ? `<span class="xs-sf-type-text">${escapeHtml(sf.typeLabel)}</span>` : `<span class="badge badge-type">${escapeHtml(sf.typeLabel)}</span>`)
-        : "";
-      const deadline = sf.deadline ? `<span class="xs-sf-deadline">截止：${escapeHtml(sf.deadline)}</span>` : "";
-      parts.push(`<div class="xs-sf-header">${label}${deadline}</div>`);
-    }
-    // 字段列表
-    const visibleFields = (sf.fields || []).filter((field) => {
-      if (isExcludedStructuredFieldLabel(field?.label)) return false;
-      const label = normalizeText(field?.label).replace(/[：:]\s*$/, "");
-      const value = normalizeText(field?.value);
-      if (label === "附件" && (!value || value === "[]")) return false;
-      return true;
-    });
-    if (visibleFields.length) {
-      const rows = visibleFields.map((f) => {
-        const label = f.label ? `<span class="xs-sf-label">${escapeHtml(f.label)}</span>` : "";
-        const value = f.multiline
-          ? f.value.split(/\n/).map((line) => escapeHtml(line)).join("<br>")
-          : escapeHtml(f.value);
-        return `<div class="xs-sf-field">${label}<span class="xs-sf-value">${value}</span></div>`;
-      }).join("\n");
-      parts.push(`<div class="xs-sf-fields">${rows}</div>`);
-    }
-    // 担保声明
-    if (sf.promise) {
-      parts.push(`<div class="xs-sf-promise">${escapeHtml(sf.promise)}</div>`);
-    }
-    return parts.length ? `<div class="xs-structured-block">${parts.join("\n")}</div>` : "";
-  }
-
-  function renderActivityRegistration(activity) {
-    if (!activity) return "";
-    const status = normalizeText(activity.status);
-    const statusClass = getTopicStatusClass(status);
-    const deadline = normalizeText(activity.deadline);
-    const deadlineLabel = normalizeText(activity.deadlineLabel) || "报名结束时间";
-    const enrolled = finiteNumberOrNull(activity.enrolledNumber);
-    const limit = finiteNumberOrNull(activity.limitNumber);
-    const quota = enrolled != null || limit != null
-      ? `<div class="xs-activity-meta-item xs-activity-quota"><span class="xs-activity-label">活动名额：</span><span class="xs-activity-value">${enrolled != null ? `<strong>${escapeHtml(String(enrolled))}</strong>` : "—"}${limit != null ? `<span class="xs-activity-total">/${escapeHtml(String(limit))}人</span>` : ""}</span></div>`
-      : "";
-    if (!status && !deadline && !quota) return "";
-    return `<section class="xs-activity-content" aria-label="活动报名信息">
-      <div class="xs-activity-header">
-        <div class="xs-activity-left">
-          ${status ? `<span class="xs-activity-status xs-activity-status--${statusClass}">${escapeHtml(status)}</span>` : ""}
-          ${deadline ? `<div class="xs-activity-meta-item"><span class="xs-activity-label">${escapeHtml(deadlineLabel)}：</span><span class="xs-activity-value">${escapeHtml(deadline)}</span></div>` : ""}
-          ${quota}
-        </div>
-        ${activity.privacyNote ? `<span class="xs-activity-privacy">${escapeHtml(activity.privacyNote)}</span>` : ""}
-      </div>
-    </section>`;
-  }
-
-  function renderVote(vote, options = DEFAULT_EXPORT_OPTIONS) {
-    if (!vote) return "";
-    const compactMode = isCompactExport(options);
-    const meta = [
-      vote.titleStatus ? `帖子状态：${escapeHtml(vote.titleStatus)}` : "",
-      vote.status ? `当前状态：${escapeHtml(vote.status)}` : "",
-      vote.deadline ? `截止时间：${escapeHtml(vote.deadline)}` : "",
-      vote.personCount ? `投票人数：${escapeHtml(vote.personCount)} 人` : "",
-    ].filter(Boolean).map((item) => `<span>${item}</span>`).join(" ");
-
-    const itemsHtml = (vote.items || []).map((item) => {
-      const itemTitle = escapeHtml(`${item.num || `${item.index}、`} ${item.title || "投票题目"}${item.type ? `（${item.type}）` : ""}`);
-      const optionsHtml = (item.options || []).map((option) => {
-        const bar = option.percent
-          ? `<div class="vote-bar" aria-label="${escapeHtml(option.percent)}"><span style="width:${safePercentWidth(option.percent)}"></span></div>`
-          : "";
-        const count = option.count ? `<span class="vote-result">${escapeHtml(option.count)}</span>` : "";
-        return `<li class="vote-option${option.checked ? " checked" : ""}">
-          <div class="vote-option-main"><span class="vote-check">${option.checked ? "☑" : "☐"}</span><span class="vote-option-text">${escapeHtml(option.text)}</span>${count}</div>
-          ${bar}
-        </li>`;
-      }).join("");
-      return `<div class="vote-item"><div class="vote-title">${itemTitle}</div><ol>${optionsHtml}</ol></div>`;
-    }).join("\n");
-
-    return `<section class="vote-block${vote.voted ? " is-voted" : ""}">
-      <h2>投票信息 ${compactMode ? "" : renderStatusBadge(vote.status || vote.titleStatus, "topic-status-badge")}</h2>
-      ${meta ? `<div class="vote-meta">${meta}</div>` : ""}
-      ${itemsHtml || `<div class="meta">未解析到投票选项。</div>`}
-    </section>`;
-  }
-
-  function renderTopicActions(actions) {
-    if (!actions) return "";
-    const items = [
-      actions.like ? ["点赞", actions.like] : null,
-      actions.collect ? ["收藏", actions.collect] : null,
-      actions.share ? ["转发", actions.share] : null,
-    ].filter(Boolean);
-    if (!items.length) return "";
-    return `<div class="topic-actions">${items.map(([label, value]) => `<span class="topic-action"><b>${escapeHtml(label)}</b><em>${escapeHtml(value)}</em></span>`).join("")}</div>`;
-  }
-
-
-  function renderVideoSkipNotice(stats) {
-    const videos = stats?.videos || {};
-    const skipped = Number(videos.skippedLarge || 0);
-    if (!skipped) return "";
-    const limit = normalizeVideoMaxSizeMB(videos.maxSizeMB || DEFAULT_EXPORT_OPTIONS.videoMaxSizeMB);
-    const names = (videos.skippedItems || [])
-      .slice(0, 5)
-      .map((item) => {
-        const size = Number(item?.bytes || 0) > 0 ? `（约 ${formatMegabytes(item.bytes)}）` : "";
-        return `${normalizeText(item?.title) || "视频"}${size}`;
-      })
-      .filter(Boolean);
-    const details = names.length ? `：${escapeHtml(names.join("、"))}${skipped > names.length ? ` 等 ${skipped} 个` : ""}` : "";
-    return `<div class="export-notice xs-video-skip-notice"><strong>视频跳过提示：</strong>有 ${skipped} 个视频超过设置上限 ${limit}MB，已自动跳过完整内容并仅保留封面${details}。</div>`;
-  }
-
-  function collectAllAttachments(data) {
-    const lists = [data?.post?.attachments || []];
-    for (const comment of data?.comments || []) {
-      lists.push(comment.attachments || []);
-      for (const child of comment.childComments || []) lists.push(child.attachments || []);
-    }
-    return mergeAttachmentLists(...lists);
-  }
-
-  function fetchAttachmentFromMainWorld(rawAttachment) {
-    return new Promise((resolve, reject) => {
-      const attachment = normalizeAttachment(rawAttachment, rawAttachment);
-      if (!attachment) return reject(new Error("附件信息无效"));
-      const requestId = `xs-download-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const carrier = document.createElement("script");
-      carrier.type = "application/json";
-      carrier.dataset.xsAttachmentDownloadRequest = requestId;
-      carrier.textContent = JSON.stringify({
-        id: attachmentIdFromUrl(attachment.url) || normalizeAttachmentId(attachment.id),
-        url: attachment.url || "",
-        filename: attachment.filename || "未命名附件",
-      });
-      let settled = false;
-      let acknowledged = false;
-      let timer = 0;
-      const cleanup = () => {
-        window.removeEventListener("message", onMessage);
-        clearTimeout(timer);
-        carrier.remove();
-      };
-      const fail = (message, code, diagnostic) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        const error = new Error(message || "MAIN 页面附件下载失败");
-        error.code = code || "ATTACHMENT_MAIN_DOWNLOAD_FAILED";
-        error.diagnostic = diagnostic || message || "";
-        reject(error);
-      };
-      const armDownloadTimeout = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => fail("MAIN 页面附件下载超时（10 分钟）", "ATTACHMENT_MAIN_DOWNLOAD_TIMEOUT"), 10 * 60 * 1000);
-      };
-      const onMessage = (event) => {
-        if (event.source !== window || event.origin !== location.origin) return;
-        const data = event.data;
-        if (!data || data.source !== ATTACHMENT_BRIDGE_SOURCE || data.type !== ATTACHMENT_DOWNLOAD_RESULT_MESSAGE || data.requestId !== requestId) return;
-        if (data.state === "started") {
-          acknowledged = true;
-          armDownloadTimeout();
-          return;
-        }
-        if (settled) return;
-        if (!data.ok) return fail(data.error, data.code, data.diagnostic);
-        const buffer = data.buffer;
-        if (!buffer || typeof buffer.byteLength !== "number" || buffer.byteLength <= 0) {
-          return fail("MAIN 页面返回的附件内容为空", "ATTACHMENT_MAIN_EMPTY_RESPONSE", data.diagnostic);
-        }
-        settled = true;
-        cleanup();
-        resolve({
-          bytes: new Uint8Array(buffer),
-          filename: sanitizeAttachmentFileName(data.filename || attachment.filename),
-          diagnostic: data.diagnostic || "",
-          requestWorld: "MAIN",
-        });
-      };
-      window.addEventListener("message", onMessage);
-      (document.head || document.documentElement).appendChild(carrier);
-      document.dispatchEvent(new CustomEvent(ATTACHMENT_DOWNLOAD_EVENT, { detail: requestId }));
-      timer = setTimeout(() => {
-        if (!acknowledged) fail("MAIN 页面桥接未响应，请刷新心声帖子页面后重试", "ATTACHMENT_MAIN_BRIDGE_UNAVAILABLE");
-      }, 3000);
-    });
-  }
-
-  function buildAttachmentRequestHeaders(accept = "application/json, text/plain, */*") {
-    const headers = {
-      Accept: accept,
-      "Accept-Language": (navigator.languages || [navigator.language || "zh-CN"]).filter(Boolean).join(","),
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-      "X-Requested-With": "XMLHttpRequest",
-    };
-    const token = getApiToken();
-    if (token) headers["xs-xsrf-token"] = token;
-    return headers;
-  }
-
-  function isAllowedHuaweiAttachmentUrl(rawUrl) {
-    try {
-      const url = new URL(rawUrl, location.href);
-      return url.protocol === "https:" && (url.hostname === "huawei.com" || url.hostname.endsWith(".huawei.com")) && !isOfficePreviewUrl(url.href);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function findAttachmentDownloadUrlInPayload(payload) {
-    const candidates = [];
-    const seen = new WeakSet();
-    const visit = (value, context = "root", depth = 0) => {
-      if (value == null || depth > 8) return;
-      if (typeof value === "string") {
-        const rawValues = value.match(/https?:\/\/[^\s"'<>]+/g) || (/^\s*\//.test(value) ? [value.trim()] : []);
-        for (const raw of rawValues) {
-          const url = absoluteUrl(raw.replace(/\\u0026/g, "&").replace(/&amp;/g, "&"));
-          if (isAllowedHuaweiAttachmentUrl(url)) candidates.push({ url, context });
-        }
-        return;
-      }
-      if (typeof value !== "object" || seen.has(value)) return;
-      seen.add(value);
-      if (Array.isArray(value)) {
-        for (const item of value.slice(0, 2000)) visit(item, context, depth + 1);
-        return;
-      }
-      for (const [key, child] of Object.entries(value)) visit(child, `${context}.${key}`, depth + 1);
-    };
-    visit(payload);
-    return candidates
-      .map((item) => ({
-        ...item,
-        score: attachmentUrlScore(item.url) + (/download|attach|file/i.test(item.context) ? 30 : 0),
-      }))
-      .filter((item) => item.score > -1000 && !/\/attachment\/download\/check(?:[/?#]|$)/i.test(item.url))
-      .sort((a, b) => b.score - a.score)[0]?.url || "";
-  }
-
-  function attachmentCheckError(payload) {
-    if (!payload || typeof payload !== "object") return "";
-    const message = normalizeText(payload.message || payload.msg || payload.errorMessage || "");
-    if (payload.success === false || payload.data === false) return message || "附件下载校验未通过";
-    const data = payload.data && typeof payload.data === "object" ? payload.data : null;
-    if (data && ["canDownload", "allowDownload", "downloadable", "hasPermission"].some((key) => data[key] === false)) {
-      return message || "当前账号无附件下载权限";
-    }
-    const status = payload.status ?? payload.code;
-    if (status != null && status !== "") {
-      const value = String(status).trim().toUpperCase();
-      if (!["0", "200", "OK", "SUCCESS"].includes(value)) return message || `附件下载校验失败（${value}）`;
-    }
-    return "";
-  }
-
-  async function checkAttachmentDownloadInPage(attachmentId) {
-    const url = attachmentCheckUrl(attachmentId);
-    if (!url) throw new Error("附件缺少有效 attachmentId");
-    const response = await fetch(url, {
-      method: "GET",
-      mode: "same-origin",
-      credentials: "include",
-      cache: "no-store",
-      redirect: "follow",
-      referrer: location.href,
-      referrerPolicy: "strict-origin-when-cross-origin",
-      headers: { ...buildAttachmentRequestHeaders(), "Content-Type": "application/json" },
-    });
-    if (!response.ok) throw new Error(`下载校验失败：HTTP ${response.status}`);
-    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
-    const body = await response.text();
-    if (contentType.includes("text/html") || /^\s*<!doctype\s+html|^\s*<html/i.test(body)) {
-      throw new Error("下载校验返回了登录/拦截页面");
-    }
-    if (!body.trim()) return { payload: null, downloadUrl: "" };
-    let payload = null;
-    try { payload = JSON.parse(body); } catch (_) { return { payload: null, downloadUrl: "" }; }
-    const error = attachmentCheckError(payload);
-    if (error) throw new Error(error);
-    return { payload, downloadUrl: findAttachmentDownloadUrlInPayload(payload) };
-  }
-
-  function parseAttachmentContentDisposition(value) {
-    const text = String(value || "");
-    const utf8 = text.match(/filename\*=UTF-8''([^;]+)/i);
-    if (utf8) return decodeAttachmentFileName(utf8[1]);
-    const normal = text.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
-    return decodeAttachmentFileName(normal?.[1] || normal?.[2]);
-  }
-
-  async function fetchAttachmentUrlInPage(url, attachment, depth = 0) {
-    if (!isAllowedHuaweiAttachmentUrl(url)) throw new Error("附件地址不在允许的华为域名内");
-    const target = new URL(url, location.href);
-    const response = await fetch(target.href, {
-      method: "GET",
-      mode: target.origin === location.origin ? "same-origin" : "cors",
-      credentials: "include",
-      cache: "no-store",
-      redirect: "follow",
-      referrer: location.href,
-      referrerPolicy: "strict-origin-when-cross-origin",
-      headers: buildAttachmentRequestHeaders("application/octet-stream,application/pdf,application/zip,*/*;q=0.8"),
-    });
-    if (!response.ok) throw new Error(`文件接口 HTTP ${response.status}`);
-    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
-    if (contentType.includes("text/html")) throw new Error("文件接口返回了登录/拦截页面");
-    if (/json/.test(contentType)) {
-      const payload = await response.json();
-      const error = attachmentCheckError(payload);
-      if (error) throw new Error(error);
-      const nestedUrl = findAttachmentDownloadUrlInPayload(payload);
-      if (!nestedUrl || nestedUrl === target.href || depth >= 2) throw new Error("附件接口未返回文件内容或可下载地址");
-      return fetchAttachmentUrlInPage(nestedUrl, attachment, depth + 1);
-    }
-    const buffer = await response.arrayBuffer();
-    if (!buffer.byteLength) throw new Error("附件内容为空");
-    const originalFilename = sanitizeAttachmentFileName(attachment.filename);
-    const responseFilename = sanitizeAttachmentFileName(parseAttachmentContentDisposition(response.headers.get("content-disposition")));
-    return {
-      bytes: new Uint8Array(buffer),
-      filename: originalFilename !== "未命名附件" ? originalFilename : responseFilename,
-    };
-  }
-
-  async function fetchAttachmentInIsolatedWorld(rawAttachment) {
-    const attachment = normalizeAttachment(rawAttachment, rawAttachment);
-    if (!attachment) throw new Error("附件信息无效");
-    const attachmentId = attachmentIdFromUrl(attachment.url) || normalizeAttachmentId(attachment.id);
-    const urls = [];
-    let checkFailure = null;
-    if (attachmentId) {
-      try {
-        const checked = await checkAttachmentDownloadInPage(attachmentId);
-        if (checked.downloadUrl) urls.push(checked.downloadUrl);
-      } catch (error) {
-        checkFailure = error;
-      }
-      urls.push(attachmentMediaUrl(attachmentId));
-    }
-    if (attachment.url && !/\/attachment\/download\/check(?:[/?#]|$)/i.test(attachment.url)) urls.push(attachment.url);
-
-    let lastError = null;
-    const seen = new Set();
-    for (const url of urls) {
-      const value = absoluteUrl(url);
-      if (!value || seen.has(value)) continue;
-      seen.add(value);
-      try {
-        return await fetchAttachmentUrlInPage(value, attachment);
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    const messages = [checkFailure?.message, lastError?.message].filter(Boolean);
-    throw new Error(messages.join("；") || "没有可用的附件下载地址");
-  }
-
-  async function fetchAttachmentInPage(rawAttachment) {
-    try {
-      return await fetchAttachmentFromMainWorld(rawAttachment);
-    } catch (mainError) {
-      console.warn(`[${EXT_ID}][attachment] MAIN 页面请求失败`, mainError?.diagnostic || mainError?.message || mainError);
-      // 认证失败说明请求已经到达接口，此时扩展隔离环境不会拥有更完整的页面认证上下文。
-      if (["ATTACHMENT_AUTH_FAILED", "ATTACHMENT_ID_INVALID"].includes(mainError?.code)) throw mainError;
-      try {
-        return await fetchAttachmentInIsolatedWorld(rawAttachment);
-      } catch (isolatedError) {
-        const error = new Error(`MAIN 页面：${mainError?.message || mainError}；ISOLATED 回退：${isolatedError?.message || isolatedError}`);
-        error.code = mainError?.code || "ATTACHMENT_PAGE_DOWNLOAD_FAILED";
-        error.diagnostic = [mainError?.diagnostic || mainError?.message, `[ISOLATED] ${isolatedError?.message || isolatedError}`].filter(Boolean).join("\n");
-        throw error;
-      }
-    }
-  }
-
-  function uniqueAttachmentZipFilename(filename, usedNames) {
-    const safe = sanitizeAttachmentFileName(filename || "未命名附件");
-    const dot = safe.lastIndexOf(".");
-    const stem = dot > 0 ? safe.slice(0, dot) : safe;
-    const extension = dot > 0 ? safe.slice(dot) : "";
-    let candidate = safe;
-    let index = 2;
-    while (usedNames.has(candidate.toLocaleLowerCase())) candidate = `${stem} (${index++})${extension}`;
-    usedNames.add(candidate.toLocaleLowerCase());
-    return candidate;
-  }
-
-  async function buildAndSaveAttachmentZipInPage(attachments, filename, useSelectedDirectory) {
-    if (typeof fflate === "undefined" || typeof fflate.zipSync !== "function") throw new Error("附件压缩组件未加载");
-    const items = mergeAttachmentLists(attachments || []);
-    const files = {};
-    const failures = [];
-    const usedNames = new Set();
-    let saved = 0;
-    for (let index = 0; index < items.length; index++) {
-      const item = items[index];
-      setStepProgress("attachments", `正在校验并下载 ${index + 1}/${items.length}${failures.length ? ` · 失败 ${failures.length}` : ""}`, (index / Math.max(1, items.length)) * 88);
-      try {
-        const result = await fetchAttachmentInPage(item);
-        files[uniqueAttachmentZipFilename(result.filename || item.filename, usedNames)] = result.bytes;
-        saved += 1;
-      } catch (error) {
-        const message = error?.message || String(error);
-        const diagnostic = normalizeText(error?.diagnostic || "");
-        failures.push(`${item.filename || `附件 ${index + 1}`}：${message}${diagnostic && !message.includes(diagnostic) ? `\n${diagnostic}` : ""}`);
-      }
-    }
-    if (!saved) {
-      const error = new Error(failures.join("\n") || "所有附件均下载失败");
-      error.code = "ATTACHMENT_PAGE_DOWNLOAD_FAILED";
-      error.failures = failures;
-      throw error;
-    }
-    if (failures.length) files["_下载失败.txt"] = new TextEncoder().encode(failures.join("\n"));
-    setStepProgress("attachments", "正在生成附件压缩包…", 92);
-    const zipBytes = fflate.zipSync(files, { level: 6 });
-    await saveExportFile(filename, zipBytes, "application/zip", useSelectedDirectory);
-    return { ok: true, filename, saved, failed: failures.length, failures };
-  }
-
-  function renderAttachmentReferences(attachments, contentHtml = "") {
-    const items = mergeAttachmentLists(attachments || []);
-    if (!items.length || /xs-attachment-reference/.test(String(contentHtml || ""))) return "";
-    return `<div class="xs-attachment-list"><strong>附件</strong>${items.map((item) =>
-      `<span class="xs-attachment-chip" title="已单独保存到附件压缩包">${escapeHtml(item.filename)}</span>`
-    ).join("")}</div>`;
-  }
-
-  function renderResourceStats(stats) {
-    if (!stats) return "";
-    const images = stats.images || {};
-    const comments = stats.comments || {};
-    const videos = stats.videos || {};
-    const failed = Number(images.failed || 0);
-    const imageText = failed
-      ? `图片/头像/表情 ${images.embedded || 0}/${images.total || 0}，失败 ${failed}`
-      : `图片/头像/表情 ${images.embedded || 0}/${images.total || 0}`;
-    const videoTotal = Number(videos.total ?? videos.count ?? 0);
-    const videoText = videos.mode === "cover"
-      ? `${videoTotal} 个，仅保留封面`
-      : `${Number(videos.embedded || 0)}/${videoTotal} 个完整内嵌${videos.skippedLarge ? `，超限跳过 ${videos.skippedLarge}` : ""}${videos.failed ? `，失败 ${videos.failed}` : ""}`;
-    const items = [
-      ["资源", imageText],
-      ["评论", `一级 ${comments.top || 0} 条，楼中楼 ${comments.child || 0} 条`],
-      ["视频", videoText],
-    ];
-    return `<section class="resource-report" aria-label="导出资源统计">
-      <div class="resource-report-title">导出完成统计</div>
-      <div class="resource-report-list">${items.map(([k, v]) => `<span><b>${escapeHtml(k)}</b>${escapeHtml(v)}</span>`).join("")}</div>
-      ${failed ? `<div class="resource-report-tip">有少量资源未能内嵌，已尽量保留原始链接。</div>` : ""}
-    </section>`;
-  }
-
-  // ─── 图标 SVG（内联，不依赖外部资源）───
-  // 点赞：拇指朝上；评论：对话气泡；浏览：眼睛；时间：时钟
-  const ICON = {
-    like: `<svg class="meta-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z"/></svg>`,
-    reply: `<svg class="meta-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12z"/></svg>`,
-    view: `<svg class="meta-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>`,
-    time: `<svg class="meta-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7z"/></svg>`,
-    comment: `<svg class="meta-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.99 4c0-1.1-.89-2-1.99-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14l4 4-.01-18z"/></svg>`,
-  };
-
-  function buildExportHtml(data, options = DEFAULT_EXPORT_OPTIONS) {
-    const generatedAt = new Date().toLocaleString();
-    const title = data.post.title || "心声帖子导出";
-    const compactMode = isCompactExport(options);
-    const floorNumbers = (data.comments || [])
-      .map((comment) => getFloorNumber(comment.floor))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    const totalFloors = floorNumbers.length ? Math.max(1, ...floorNumbers) : ((data.comments || []).length ? (data.comments.length + 1) : 1);
-    const messageOrderState = { value: 0 };
-    const commentsHtml = data.comments.map((comment, index) => renderComment(comment, index, options, messageOrderState)).join("\n");
-    return `<!doctype html>
-<html lang="zh-CN" data-xs-exported="true" data-xs-mode="${escapeHtml(options.appearance || "system")}" data-xs-palette="${escapeHtml(options.themeColor || "indigo")}" data-xs-export-mode="${compactMode ? "compact" : "full"}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="xs-exporter-version" content="1.55">
-<title>${escapeHtml(title)}</title>
-<style>
-  /* ═══ 天空蓝清新主题 v1.34 ═══ */
-  /* ══ 中性灰 + 靛蓝点缀，适配浅色/深色 ══ */
-  :root {
-    /* 页面结构 */
-    --xs-bg:      #f6f7f8;
-    --xs-card:    #ffffff;
-    --xs-border:  #e2e4e8;
-    --xs-sep:     #eceef2;
-    /* 文字层级 */
-    --xs-text:    #1c1e24;
-    --xs-sub:     #5f6470;
-    --xs-muted:   #9298a4;
-    /* 靛蓝点缀色（楼层号/进度条/投票/选中状态等关键元素） */
-    --xs-ac:      #6366f1;   /* indigo-500 */
-    --xs-ac-s:    #eef2ff;   /* indigo-50  */
-    --xs-ac-b:    #c7d2fe;   /* indigo-200 */
-    --xs-ac-d:    #4338ca;   /* indigo-700 */
-    /* 中性灰（卡片内次要元素） */
-    --xs-gray-s:  #f3f4f6;
-    --xs-gray-b:  #d1d5db;
-    --xs-gray-d:  #374151;
-    /* 功能色 */
-    --xs-green:   #059669;
-    --xs-amber:   #d97706;
-    --xs-red:     #dc2626;
-    /* 综合变量 */
-    --xs-card-shadow: 0 1px 4px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.04);
-    --xs-card-shadow-h:0 2px 8px rgba(0,0,0,.08), 0 8px 24px rgba(0,0,0,.06);
-    --xs-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5l5 5 5-5' stroke='%236366f1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --xs-bg:      #111214;
-      --xs-card:    #1e2024;
-      --xs-border:  #2c2f35;
-      --xs-sep:     #252830;
-      --xs-text:    #e4e6ea;
-      --xs-sub:     #9298a4;
-      --xs-muted:   #5c626e;
-      --xs-ac:      #818cf8;   /* indigo-400 */
-      --xs-ac-s:    #1e1b4b;
-      --xs-ac-b:    #3730a3;
-      --xs-ac-d:    #a5b4fc;   /* indigo-300 */
-      --xs-gray-s:  #252830;
-      --xs-gray-b:  #383b42;
-      --xs-gray-d:  #d1d5db;
-      --xs-green:   #4ade80;
-      --xs-amber:   #fbbf24;
-      --xs-red:     #f87171;
-      --xs-card-shadow: 0 1px 4px rgba(0,0,0,.25), 0 4px 16px rgba(0,0,0,.18);
-      --xs-card-shadow-h:0 2px 8px rgba(0,0,0,.32), 0 8px 24px rgba(0,0,0,.22);
-      --xs-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5l5 5 5-5' stroke='%23818cf8' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    }
-  }
-
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--xs-bg); color:var(--xs-text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Arial,sans-serif; line-height:1.72; }
-  .page { max-width:1100px; margin:24px auto; padding:0 18px 52px; }
-
-  /* 合规提示条 */
-  .export-notice { background:var(--xs-gray-s); border:1px solid var(--xs-border); color:var(--xs-sub); padding:9px 14px; border-radius:10px; margin-bottom:14px; font-size:12px; }
-
-  /* 卡片 */
-  .entry-card { display:grid; grid-template-columns:148px minmax(0,1fr); gap:20px; background:var(--xs-card); border:1px solid var(--xs-border); border-radius:14px; padding:20px; margin-bottom:12px; box-shadow:var(--xs-card-shadow); transition:box-shadow .2s; }
-  .entry-card:hover { box-shadow:var(--xs-card-shadow-h); }
-
-  /* 用户侧边栏 */
-  .user-side { border-right:1px solid var(--xs-sep); padding-right:18px; text-align:center; color:var(--xs-sub); font-size:12px; }
-  .avatar-link { display:inline-block; line-height:0; border-radius:50%; transition:transform .18s; }
-  .avatar-link:hover { transform:scale(1.04); }
-  .avatar-link:hover .avatar { box-shadow:0 0 0 2px var(--xs-card), 0 0 0 4px var(--xs-ac-b); }
-  .avatar { width:68px; height:68px; border-radius:50%; object-fit:cover; display:block; margin:2px auto 10px; background:var(--xs-gray-s); border:1px solid var(--xs-border); }
-  .avatar-placeholder { display:flex; align-items:center; justify-content:center; font-size:24px; color:#fff; background:linear-gradient(135deg,var(--xs-ac),var(--xs-ac-d)); }
-  .side-name-row { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:4px; margin-bottom:6px; }
-  .side-name { display:inline-block; color:var(--xs-text); font-weight:600; font-size:13px; text-decoration:none; overflow-wrap:anywhere; max-width:100%; }
-  .official-icon { display:inline-flex; width:15.33px; height:15.33px; align-items:center; justify-content:center; flex:0 0 auto; vertical-align:-2px; }
-  .official-icon svg { display:block; width:15.33px; height:15.33px; }
-  .side-badge { line-height:18px; }
-  .score-box { display:flex; flex-direction:column; gap:3px; margin-top:8px; }
-  .score-line { display:flex; justify-content:space-between; align-items:center; gap:8px; background:var(--xs-gray-s); border:1px solid var(--xs-border); border-radius:6px; padding:3px 8px; min-height:22px; background-repeat:no-repeat; background-position:center; background-size:cover; }
-  .score-line b { color:var(--xs-ac); font-weight:700; }  /* 积分数字用靛蓝，有层次 */
-  .score-line-bg { border-color:rgba(116,185,255,.28); color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.35); box-shadow:inset 0 0 0 1px rgba(255,255,255,.16); }
-  .score-line-bg span, .score-line-bg b { color:#fff; }
-  .score-line-friendly { overflow:hidden; }
-  /* 文明分：无等级背景时居中；有等级背景时避开左侧 Lv 区域，右侧对齐 */
-  .score-line-friendly:not(.score-line-bg) { justify-content:space-between; gap:8px; }
-  .score-line-friendly.score-line-bg { justify-content:flex-end; gap:4px; padding-right:9px; }
-  .medals-box { display:flex; flex-wrap:wrap; gap:4px; justify-content:center; margin-top:10px; }
-  .medals-box img { width:22px; height:22px; object-fit:contain; }
-
-  /* 正文区 */
-  .entry-main { min-width:0; }
-  h1 { margin:0 0 10px; font-size:24px; line-height:1.35; font-weight:700; }
-  h2 { margin:0 0 14px; font-size:19px; }
-
-  /* 状态徽章 */
-  .topic-status-badge { display:inline-flex; align-items:center; margin-right:8px; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; line-height:20px; vertical-align:3px; border:1px solid transparent; }
-  .topic-status-badge--voting { color:#92400e; background:#fffbeb; border-color:#fde68a; }   /* 琥珀 */
-  .topic-status-badge--voted  { color:#1e40af; background:#eff6ff; border-color:#bfdbfe; }   /* 蓝 */
-  .topic-status-badge--ended  { color:var(--xs-sub); background:var(--xs-gray-s); border-color:var(--xs-border); }
-  .topic-status-badge--danger { color:#991b1b; background:#fef2f2; border-color:#fecaca; }   /* 红 */
-  .topic-status-badge--default{ color:var(--xs-ac-d); background:var(--xs-ac-s); border-color:var(--xs-ac-b); }  /* 靛蓝 */
-
-  /* meta 行 */
-  .meta { display:flex; flex-wrap:wrap; gap:8px 14px; color:var(--xs-sub); font-size:13px; border-bottom:1px solid var(--xs-sep); padding-bottom:12px; margin-bottom:16px; }
-  .meta-item { display:inline-flex; align-items:center; gap:4px; }
-  .meta-icon { width:13px; height:13px; flex-shrink:0; color:var(--xs-muted); vertical-align:middle; }
-  .comment-head { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; color:var(--xs-sub); font-size:13px; margin-bottom:8px; }
-  .comment-head .meta-item { gap:3px; }
-  .comment-head .meta-icon { width:12px; height:12px; color:var(--xs-muted); }
-
-  /* 提示（置顶公告等，用琥珀色区分语义） */
-  .tip { background:#fffbeb; border:1px solid #fde68a; color:#92400e; padding:8px 12px; border-radius:8px; margin:0 0 14px; font-size:13px; }
-  @media (prefers-color-scheme: dark) {
-    .tip { background:#1c1500; border-color:#78350f; color:#fde68a; }
-  }
-  html[data-xs-mode="dark"] .tip { background:#1c1500; border-color:#78350f; color:#fde68a; }
-  html[data-xs-mode="light"] .tip { background:#fffbeb; border-color:#fde68a; color:#92400e; }
-
-  /* 正文 */
-  .content { font-size:15px; overflow-wrap:anywhere; word-break:break-word; }
-  .content img { max-width:100%; height:auto; vertical-align:middle; border-radius:6px; margin:2px 0; object-fit:contain; }
-  .content .imageConatiner.image-container, .content .xs-vue-image { max-width:100% !important; height:auto !important; display:inline-block; line-height:1.4; }
-  .content .image-container img, .content .xs-vue-image img { display:inline-block; max-width:100% !important; height:auto !important; }
-  .content p[align="center"], .content p[style*="text-align: center"] { text-align:center; }
-  .content p { margin:8px 0; }
-  .content .custom-emoji-wraper:not([data-emoji-type="0"]) { display:inline-block !important; width:18px !important; height:18px !important; vertical-align:-3px; }
-  .content .custom-emoji-wraper:not([data-emoji-type="0"]) img,.content img[data-class="editor-emoji-insert"]:not([data-emoji-type="0"]),.content img[data-emoji-type="1"] { width:18px !important; height:18px !important; max-width:18px !important; margin:0 1px; border-radius:0; object-fit:contain; vertical-align:-3px; }
-  .content .custom-emoji-wraper[data-emoji-type="0"],.content img[data-emoji-type="0"] { display:inline-block !important; width:150px !important; height:150px !important; max-width:150px !important; max-height:150px !important; margin:4px 2px; object-fit:contain; vertical-align:middle; border-radius:0; }
-
-  /* 话题操作区 */
-  .topic-actions { display:flex; flex-wrap:wrap; gap:10px; margin:18px 0 4px; padding:12px 14px; background:var(--xs-gray-s); border:1px solid var(--xs-border); border-radius:10px; color:var(--xs-sub); font-size:13px; }
-  .topic-action { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; background:var(--xs-card); border:1px solid var(--xs-border); }
-  .topic-action b { font-weight:600; color:var(--xs-text); }
-  .topic-action em { font-style:normal; color:var(--xs-ac); font-weight:600; }  /* 靛蓝 */
-
-  /* 视频 */
-  .xs-exported-video { margin:12px 0; padding:12px; border:1px solid var(--xs-border); border-radius:10px; background:var(--xs-gray-s); color:var(--xs-text); }
-  .xs-video-title { font-weight:700; margin-bottom:8px; }
-  .xs-video-player { display:block; width:100%; max-width:720px; border-radius:8px; background:#111; }
-  .xs-video-poster { position:relative; display:inline-block; max-width:100%; border-radius:8px; overflow:hidden; background:#111; }
-  .xs-video-poster img { display:block; max-width:100%; height:auto; margin:0; border-radius:8px; }
-  .xs-video-poster::after { content:'▶'; position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:48px; height:48px; border-radius:999px; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.55); color:#fff; font-size:22px; padding-left:3px; }
-  .xs-video-desc,.xs-video-meta { margin-top:8px; color:var(--xs-sub); font-size:13px; line-height:1.6; }
-  .xs-video-warning { margin-top:9px; padding:8px 10px; border:1px solid #fde68a; border-radius:8px; background:#fffbeb; color:#92400e; font-size:13px; line-height:1.6; }
-  html[data-xs-mode="dark"] .xs-video-warning { background:#451a03; border-color:#78350f; color:#fde68a; }
-  .xs-video-skip-notice { border-color:#fde68a; background:#fffbeb; color:#92400e; }
-  html[data-xs-mode="dark"] .xs-video-skip-notice { background:#451a03; border-color:#78350f; color:#fde68a; }
-  .xs-video-links { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
-  .xs-video-links a { display:inline-block; padding:4px 10px; border:1px solid var(--xs-border); border-radius:999px; background:var(--xs-card); font-size:13px; color:var(--xs-sub); }
-  .xs-video-links a.xs-video-download-btn { border-color:var(--xs-ac-b); color:var(--xs-ac-d); background:var(--xs-ac-s); font-weight:600; }
-  .xs-attachment-reference { margin:6px 0; color:var(--xs-sub); font-size:13px; }
-  .xs-attachment-list { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:12px 0 0; color:var(--xs-sub); font-size:12px; }
-  .xs-attachment-chip { display:inline-flex; padding:3px 9px; border:1px solid var(--xs-border); border-radius:999px; background:var(--xs-gray-s); color:var(--xs-text); }
-
-  /* 投票（选中态和进度条用靛蓝） */
-  .vote-block { margin-top:18px; padding:16px 18px; background:var(--xs-gray-s); border:1px solid var(--xs-border); border-radius:12px; }
-  .vote-block h2 { margin:0 0 10px; font-size:17px; }
-  .vote-meta { display:flex; flex-wrap:wrap; gap:8px 14px; color:var(--xs-sub); font-size:13px; margin-bottom:10px; }
-  .vote-item { margin-top:12px; }
-  .vote-title { font-weight:600; margin-bottom:6px; }
-  .vote-item ol { margin:6px 0 0; padding-left:0; list-style:none; }
-  .vote-option { padding:8px 10px; border-top:1px solid var(--xs-sep); background:var(--xs-card); border-radius:8px; margin-top:5px; }
-  .vote-option:first-child { border-top:0; }
-  .vote-option.checked { background:var(--xs-ac-s); border:1px solid var(--xs-ac-b); }  /* 靛蓝选中 */
-  .vote-option-main { display:flex; align-items:center; gap:7px; min-width:0; }
-  .vote-check { color:var(--xs-ac); font-weight:700; }                                   /* 靛蓝 ✓ */
-  .vote-option-text { flex:1; min-width:0; overflow-wrap:anywhere; }
-  .vote-result { color:var(--xs-muted); font-size:12px; white-space:nowrap; margin-left:8px; }
-  .vote-bar { margin:6px 0 0 22px; height:5px; border-radius:999px; overflow:hidden; background:var(--xs-border); }
-  .vote-bar span { display:block; height:100%; border-radius:999px; background:linear-gradient(90deg,var(--xs-ac),var(--xs-ac-d)); }  /* 靛蓝渐变 */
-
-  /* 评论区标题 */
-  .comments-title-card { background:var(--xs-card); border:1px solid var(--xs-border); border-radius:14px; padding:14px 18px; margin:18px 0 10px; box-shadow:var(--xs-card-shadow); }
-  .comments-title-card h2 { margin:0; font-size:18px; line-height:32px; display:flex; align-items:center; gap:10px; font-weight:700; }
-  .comments-title-card h2::before { content:''; width:3px; height:18px; border-radius:999px; background:linear-gradient(180deg,var(--xs-ac),var(--xs-ac-d)); flex-shrink:0; }  /* 靛蓝竖线 */
-  .comments-count { display:inline-flex; align-items:center; height:24px; padding:0 9px; border-radius:999px; background:var(--xs-ac-s); color:var(--xs-ac-d); font-size:12px; font-weight:600; border:1px solid var(--xs-ac-b); }  /* 靛蓝徽章 */
-  .comments-title-head { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; }
-
-  /* 排序下拉（靛蓝点缀） */
-  .comments-sort {
-    margin-left: auto; display: inline-flex; align-items: center; gap: 7px;
-    padding: 4px 4px 4px 11px;
-    border: 1px solid var(--xs-border); border-radius: 999px;
-    background: var(--xs-card); white-space: nowrap;
-    transition: border-color .15s, box-shadow .15s;
-  }
-  .comments-sort:focus-within { border-color: var(--xs-ac-b); box-shadow: 0 0 0 3px color-mix(in srgb, var(--xs-ac) 10%, transparent); }
-  .comments-sort-label { font-size: 12px; font-weight: 600; color: var(--xs-sub); user-select: none; }
-  .comments-sort select {
-    -webkit-appearance: none; appearance: none;
-    height: 26px; min-width: 128px; padding: 0 28px 0 9px;
-    border: 1px solid var(--xs-border); border-radius: 999px;
-    background: var(--xs-gray-s) var(--xs-select-arrow) right 9px center / 11px no-repeat;
-    color: var(--xs-ac-d); font-size: 13px; font-weight: 500;
-    outline: none; cursor: pointer;
-    transition: border-color .15s, background-color .15s;
-  }
-  .comments-sort select:hover { border-color: var(--xs-ac-b); background-color: var(--xs-ac-s); }
-  .comments-sort select:focus { border-color: var(--xs-ac-b); background-color: var(--xs-ac-s); }
-  .comments-list { display:block; }
-
-  /* 评论行 */
-  .floor { color:var(--xs-ac); font-weight:700; }  /* 楼层号靛蓝 */
-  .author { color:#1677ff; font-weight:600; }
-  a.author { color:#1677ff; text-decoration:none; }
-  a.author:hover { color:#0958d9; text-decoration:underline; }
-  .content a.system_user_at_link, .content a[href*="/next/space/#/mask"], .content .xs-mention-link { color:#1677ff; text-decoration:none; font-weight:500; }
-  .content a.system_user_at_link:hover, .content a[href*="/next/space/#/mask"]:hover, .content .xs-mention-link:hover { color:#0958d9; text-decoration:underline; }
-  .content button.xs-mention-link { display:inline; margin:0; padding:0; border:0; background:none; font:inherit; line-height:inherit; cursor:pointer; vertical-align:baseline; }
-  .content .xs-mention-link:focus-visible { outline:2px solid color-mix(in srgb, #1677ff 55%, transparent); outline-offset:2px; border-radius:3px; }
-  .badge { border:1px solid var(--xs-gray-b); color:var(--xs-sub); border-radius:999px; padding:0 7px; font-size:12px; line-height:19px; background:var(--xs-gray-s); white-space:nowrap; }
-  .badge-author, .badge-pin { color:#b45309; background:#fff7ed; border-color:#fed7aa; }
-  .badge-real { color:#64748b; background:#f8fafc; border-color:#e2e8f0; }
-  .badge-type { color:#7c3aed; background:#f5f3ff; border-color:#ddd6fe; font-weight:600; }
-  .badge-category { color:var(--xs-ac-d); background:var(--xs-ac-s); border-color:var(--xs-ac-b); }
-
-  /* 面包屑分类 */
-  .xs-breadcrumb { font-size:12px; color:var(--xs-sub); margin:0 0 6px; display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
-  .xs-breadcrumb-sep { color:var(--xs-muted); font-size:11px; }
-
-  /* 结构化帖子（征婚/活动等） */
-  .xs-structured-block { margin:12px 0; padding:14px 16px; border:1px solid var(--xs-border); border-radius:10px; background:var(--xs-gray-s); }
-  .xs-activity-content { margin:16px 0 4px; padding:16px 18px; border:1px solid var(--xs-border); border-radius:12px; background:var(--xs-gray-s); }
-  .xs-activity-header { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; }
-  .xs-activity-left { display:flex; align-items:center; flex-wrap:wrap; gap:12px 20px; min-width:0; }
-  .xs-activity-status { display:inline-flex; align-items:center; justify-content:center; min-height:26px; padding:3px 10px; border-radius:999px; border:1px solid var(--xs-border); background:var(--xs-card); color:var(--xs-sub); font-size:12px; font-weight:700; white-space:nowrap; }
-  .xs-activity-status--ended { color:var(--xs-muted); background:var(--xs-card); }
-  .xs-activity-status--voting { color:var(--xs-green); border-color:color-mix(in srgb, var(--xs-green) 35%, var(--xs-border)); background:color-mix(in srgb, var(--xs-green) 9%, var(--xs-card)); }
-  .xs-activity-status--voted { color:var(--xs-ac-d); border-color:var(--xs-ac-b); background:var(--xs-ac-s); }
-  .xs-activity-status--danger { color:var(--xs-red); }
-  .xs-activity-meta-item { display:inline-flex; align-items:baseline; gap:4px; min-width:0; font-size:13px; }
-  .xs-activity-label { color:var(--xs-sub); white-space:nowrap; }
-  .xs-activity-value { color:var(--xs-text); }
-  .xs-activity-quota strong { color:var(--xs-ac-d); font-size:16px; }
-  .xs-activity-total { color:var(--xs-sub); margin-left:1px; }
-  .xs-activity-privacy { flex:0 0 auto; color:var(--xs-muted); font-size:12px; white-space:nowrap; padding-top:4px; }
-  @media (max-width:680px) { .xs-activity-header { flex-direction:column; gap:10px; } .xs-activity-privacy { white-space:normal; } }
-  .xs-sf-header { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
-  .xs-sf-deadline { font-size:12px; color:var(--xs-sub); }
-  .xs-sf-fields { display:flex; flex-direction:column; gap:6px; }
-  .xs-sf-field { font-size:14px; line-height:1.7; white-space:pre-wrap; }
-  .xs-sf-label { color:var(--xs-sub); font-weight:600; margin-right:4px; }
-  .xs-sf-value { color:var(--xs-text); }
-  .xs-sf-promise { margin-top:10px; font-size:12px; color:var(--xs-muted); border-top:1px solid var(--xs-sep); padding-top:8px; }
-
-  /* 编码检测与解码 */
-  .xs-encoded {
-    background: color-mix(in srgb, var(--xs-amber) 10%, var(--xs-card));
-    border-radius: 4px;
-    padding: 1px 2px;
-    border-bottom: 2px dashed var(--xs-amber);
-    cursor: default;
-    position: relative;
-  }
-  .xs-decode-btn {
-    display: inline-flex; align-items: center; gap: 3px;
-    margin-left: 3px; padding: 1px 8px; border-radius: 999px;
-    border: 1px solid var(--xs-amber); background: color-mix(in srgb, var(--xs-amber) 8%, var(--xs-card));
-    color: var(--xs-amber); font-size: 11px; font-weight: 600;
-    cursor: pointer; vertical-align: middle; line-height: 18px;
-    transition: background .15s, transform .1s;
-  }
-  .xs-decode-btn:hover { background: color-mix(in srgb, var(--xs-amber) 18%, var(--xs-card)); transform: translateY(-1px); }
-  .xs-decode-btn:active { transform: scale(.95); }
-  .xs-decoded-result {
-    display: inline;
-    background: color-mix(in srgb, var(--xs-green) 10%, var(--xs-card));
-    border-radius: 4px;
-    padding: 2px 6px;
-    color: var(--xs-green);
-    font-weight: 600;
-    border-bottom: 2px solid color-mix(in srgb, var(--xs-green) 30%, transparent);
-  }
-  .children-summary { display:inline-flex; align-items:center; gap:6px; margin:10px 0 0; padding:4px 10px; border:1px solid var(--xs-border); border-radius:999px; background:var(--xs-ac-s); color:var(--xs-ac-d); font-size:12px; font-weight:600; }
-  .children { margin:8px 0 0; padding:10px 14px; background:var(--xs-gray-s); border-radius:10px; border-left:2px solid var(--xs-gray-b); }
-  .child { padding:9px 0; border-top:1px solid var(--xs-sep); border-radius:6px; }
-  .child:first-child { padding-top:0; border-top:0; }
-  .links { margin-top:12px; font-size:13px; color:var(--xs-sub); }
-  a { color:var(--xs-sub); text-decoration:none; }
-  a:hover { color:var(--xs-text); text-decoration:underline; }
-
-  /* 阅读增强 */
-  .entry-card.comment-entry {
-    scroll-margin-top: 18px;
-    transition: background-color .4s ease-out, box-shadow .4s ease-out, outline-color .4s ease-out, transform .3s ease-out;
-    outline: 2px solid transparent;
-    outline-offset: -2px;
-  }
-  .child {
-    scroll-margin-top: 18px;
-    transition: background-color .4s ease-out;
-  }
-  .entry-card.comment-entry:hover {
-    outline-color: color-mix(in srgb, var(--xs-ac) 22%, transparent);
-    box-shadow: var(--xs-card-shadow-h);
-    transition: background-color .1s ease-in, box-shadow .1s ease-in, outline-color .1s ease-in, transform .08s ease-in;
-  }
-  .child:hover {
-    background-color: color-mix(in srgb, var(--xs-ac) 6%, var(--xs-gray-s));
-    transition: background-color .1s ease-in;
-  }
-  .comment-entry.is-mention-target {
-    background-color: color-mix(in srgb, var(--xs-amber) 12%, var(--xs-card));
-    box-shadow: inset 5px 0 0 var(--xs-amber), var(--xs-card-shadow);
-    outline-color: transparent !important;
-    transition: background-color .12s ease-in, box-shadow .12s ease-in, outline-color .12s ease-in;
-  }
-  .xs-mention-preview { display:none; margin:0 0 10px; padding:10px 12px; border:1px solid var(--xs-ac-b); border-left:3px solid var(--xs-ac); border-radius:9px; background:var(--xs-ac-s); box-shadow:0 6px 18px rgba(15,23,42,.08); }
-  .xs-mention-preview.is-visible { display:block; }
-  .xs-mention-preview-item { display:block; width:100%; margin:0; padding:0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; border-radius:6px; }
-  .xs-mention-preview-item:hover { background:color-mix(in srgb, var(--xs-ac) 8%, transparent); }
-  .xs-mention-preview-item:focus-visible { outline:2px solid var(--xs-ac); outline-offset:3px; }
-  .xs-mention-preview-item + .xs-mention-preview-item { margin-top:9px; padding-top:9px; border-top:1px dashed var(--xs-ac-b); border-radius:0; }
-  .xs-mention-preview-title { color:var(--xs-ac-d); font-size:12px; font-weight:700; line-height:1.45; }
-  .xs-mention-preview-body { margin-top:4px; color:var(--xs-text); font-size:13px; line-height:1.55; overflow-wrap:anywhere; }
-  .xs-mention-preview-hint { margin-top:5px; color:var(--xs-muted); font-size:11px; line-height:1.4; }
-  .xs-mention-preview-empty { color:var(--xs-muted); font-style:italic; }
-  .child.is-mention-target {
-    border-radius: 8px;
-    padding-left: 8px;
-    padding-right: 8px;
-    background-color: color-mix(in srgb, var(--xs-amber) 14%, var(--xs-gray-s));
-    box-shadow: inset 4px 0 0 var(--xs-amber);
-    transition: background-color .12s ease-in, box-shadow .12s ease-in;
-  }
-  .comment-entry.is-mention-jump-target, .comment-entry.is-mention-return-target {
-    background-color: color-mix(in srgb, var(--xs-amber) 16%, var(--xs-card));
-    box-shadow: inset 5px 0 0 var(--xs-amber), 0 0 0 4px color-mix(in srgb, var(--xs-amber) 16%, transparent), var(--xs-card-shadow-h);
-    outline-color: transparent !important;
-  }
-  .child.is-mention-jump-target, .child.is-mention-return-target {
-    border-radius:8px;
-    padding-left:8px;
-    padding-right:8px;
-    background-color:color-mix(in srgb, var(--xs-amber) 18%, var(--xs-gray-s));
-    box-shadow:inset 4px 0 0 var(--xs-amber), 0 0 0 3px color-mix(in srgb, var(--xs-amber) 14%, transparent);
-  }
-  .is-mention-jump-target, .is-mention-return-target { animation:xs-mention-pulse .9s ease-out 1; }
-  @keyframes xs-mention-pulse { 0% { transform:scale(.992); } 45% { transform:scale(1.004); } 100% { transform:scale(1); } }
-  .comment-entry.is-filter-hidden.xs-mention-jump-reveal { display:grid !important; }
-  .comment-entry.is-filter-author {
-    background-color: color-mix(in srgb, var(--xs-green) 8%, var(--xs-card));
-    box-shadow: inset 4px 0 0 var(--xs-green), 0 0 0 1.5px color-mix(in srgb, var(--xs-green) 24%, transparent), var(--xs-card-shadow);
-  }
-  .comment-entry.is-filter-match:not(.is-filter-author) {
-    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--xs-green) 18%, transparent), var(--xs-card-shadow);
-  }
-  .comment-entry.is-filter-hidden { display: none !important; }
-  .child.is-filter-speech {
-    background: color-mix(in srgb, var(--xs-green) 12%, var(--xs-gray-s));
-    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--xs-green) 60%, transparent);
-    border-radius: 8px;
-    padding-left: 8px;
-    padding-right: 8px;
-  }
-  .author-tools { display:inline-flex; align-items:center; gap:4px; }
-  .only-user-btn {
-    border: 1px solid var(--xs-border);
-    background: var(--xs-gray-s);
-    color: var(--xs-sub);
-    border-radius: 999px;
-    height: 20px;
-    padding: 0 7px;
-    font-size: 11px;
-    cursor: pointer;
-    line-height: 18px;
-    transition: background .15s, color .15s, border-color .15s;
-  }
-  .only-user-btn:hover { background: var(--xs-ac-s); color: var(--xs-ac-d); border-color: var(--xs-ac-b); }
-  .mention-return-btn {
-    border: 1px solid color-mix(in srgb, var(--xs-amber) 76%, var(--xs-border));
-    background: color-mix(in srgb, var(--xs-amber) 18%, var(--xs-card));
-    color: color-mix(in srgb, var(--xs-amber) 84%, var(--xs-text));
-    border-radius: 999px;
-    height: 20px;
-    padding: 0 8px;
-    font-size: 11px;
-    font-weight: 750;
-    cursor: pointer;
-    line-height: 18px;
-    white-space: nowrap;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--xs-amber) 13%, transparent), 0 3px 10px color-mix(in srgb, var(--xs-amber) 18%, transparent);
-    animation: xs-mention-return-button-pulse 1.35s ease-in-out infinite alternate;
-    transition: transform .15s, background .15s, color .15s, border-color .15s, box-shadow .15s;
-  }
-  .mention-return-btn:hover {
-    transform: translateY(-1px);
-    background: color-mix(in srgb, var(--xs-amber) 28%, var(--xs-card));
-    border-color: var(--xs-amber);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--xs-amber) 18%, transparent), 0 5px 14px color-mix(in srgb, var(--xs-amber) 24%, transparent);
-  }
-  .mention-return-btn:focus-visible { outline: 2px solid var(--xs-amber); outline-offset: 2px; }
-  @keyframes xs-mention-return-button-pulse {
-    from { box-shadow: 0 0 0 2px color-mix(in srgb, var(--xs-amber) 10%, transparent), 0 3px 10px color-mix(in srgb, var(--xs-amber) 15%, transparent); }
-    to { box-shadow: 0 0 0 4px color-mix(in srgb, var(--xs-amber) 18%, transparent), 0 5px 16px color-mix(in srgb, var(--xs-amber) 26%, transparent); }
-  }
-
-  .children.collapsible { position: relative; }
-  .children.collapsible.is-collapsed .child:nth-of-type(n+11) { display: none; }
-  .child-toggle-wrap { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--xs-border); text-align: center; }
-  .child-toggle-btn, .comments-tool-btn {
-    border: 1px solid var(--xs-border);
-    background: var(--xs-card);
-    color: var(--xs-ac-d);
-    border-radius: 999px;
-    padding: 5px 12px;
-    font-size: 12px;
-    cursor: pointer;
-    transition: background .15s, border-color .15s, transform .12s;
-  }
-  .child-toggle-btn:hover, .comments-tool-btn:hover { background: var(--xs-ac-s); border-color: var(--xs-ac-b); transform: translateY(-1px); }
-  .comments-tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-left:auto; }
-
-  .comments-tools-hint { color: var(--xs-muted); font-size: 12px; font-weight: 500; }
-
-  .reading-toolbar {
-    position: fixed;
-    right: 22px;
-    bottom: 78px;
-    z-index: 9998;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 8px;
-    max-width: min(320px, calc(100vw - 44px));
-    pointer-events: none;
-  }
-  .reading-toolbar > * { pointer-events: auto; }
-  .reading-toolbar [hidden] { display:none !important; }
-  .toolbar-sort, .toolbar-btn {
-    box-sizing: border-box;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    min-height: 34px;
-    border: 1px solid color-mix(in srgb, var(--xs-ac-b) 72%, var(--xs-border));
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--xs-card) 82%, var(--xs-ac-s));
-    color: var(--xs-ac-d);
-    box-shadow: 0 8px 24px rgba(15,23,42,.08), 0 1px 4px rgba(15,23,42,.06);
-    backdrop-filter: blur(14px);
-    font-size: 12px;
-    font-weight: 650;
-    white-space: nowrap;
-  }
-  .toolbar-btn { padding: 0 13px; cursor: pointer; transition: transform .15s, background .15s, opacity .15s, border-color .15s; }
-  .toolbar-btn:hover { transform: translateY(-1px); background: var(--xs-ac-s); border-color: var(--xs-ac-b); }
-  .toolbar-palette {
-    display: flex; align-items: center;
-    padding: 3px; border-radius: 999px;
-    border: 1px solid var(--xs-border);
-    box-shadow: var(--xs-card-shadow);
-    gap: 0;
-    background: var(--xs-active-dot, var(--xs-ac));
-    transition: gap .25s ease, padding .25s ease, background .3s ease, border-radius .25s ease;
-  }
-  .toolbar-palette:hover { gap: 4px; padding: 4px 8px; background: var(--xs-card); border-radius: 14px; }
-  .palette-dot {
-    width: 0; height: 18px; min-width: 0; border-radius: 999px; border: 2px solid transparent;
-    background: var(--dot); cursor: pointer; padding: 0;
-    opacity: 0; overflow: hidden;
-    transition: width .25s ease, min-width .25s ease, opacity .2s ease, border-radius .15s ease,
-                transform .15s ease, border-color .15s ease, box-shadow .15s ease, padding .15s ease;
-  }
-  .toolbar-palette:hover .palette-dot { width: 18px; min-width: 18px; opacity: 1; }
-  .palette-dot.is-active { width: 0; min-width: 0; opacity: 0; }
-  .toolbar-palette:hover .palette-dot.is-active {
-    width: 18px; min-width: 18px; opacity: 1;
-    border-color: var(--xs-text); box-shadow: 0 0 0 2px var(--dot);
-  }
-  .toolbar-palette:hover .palette-dot:hover {
-    border-radius: 9px; transform: scale(1.15);
-    width: 28px; min-width: 28px;
-  }
-  .toolbar-btn:disabled { opacity: .45; cursor: default; transform: none; }
-  .toolbar-sort { padding: 0 8px 0 12px; }
-  .toolbar-sort span { color: var(--xs-sub); font-weight: 700; }
-  .toolbar-sort select {
-    appearance: none;
-    height: 26px;
-    min-width: 76px;
-    border: 0;
-    border-radius: 999px;
-    background: var(--xs-ac-s) var(--xs-select-arrow) no-repeat right 8px center / 10px 7px;
-    color: var(--xs-ac-d);
-    padding: 0 24px 0 10px;
-    outline: none;
-    font-size: 12px;
-    font-weight: 700;
-    cursor: pointer;
-  }
-  .hide-child-summaries .children-summary { display: none; }
-  .comment-entry { --xs-heat: 0; position: relative; }
-  body.xs-like-heat-on .comment-entry { transition: box-shadow .4s ease-out, transform .3s ease-out, background-color .4s ease-out, outline-color .4s ease-out; }
-  body.xs-like-heat-on .comment-entry::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 10px;
-    bottom: 10px;
-    width: 5px;
-    border-radius: 999px;
-    background: var(--xs-ac);
-    opacity: var(--xs-heat-opacity, .16);
-  }
-  body.xs-like-heat-on .comment-entry {
-    background-color: color-mix(in srgb, var(--xs-ac) calc(var(--xs-heat) * 12%), var(--xs-card));
-    box-shadow: var(--xs-card-shadow), 0 0 var(--xs-heat-shadow-blur, 4px) color-mix(in srgb, var(--xs-ac) 28%, transparent);
-  }
-  body.xs-like-heat-on .comment-entry .floor {
-    background: color-mix(in srgb, var(--xs-ac-s) 82%, var(--xs-card));
-    border-color: color-mix(in srgb, var(--xs-ac-b) 68%, var(--xs-border));
-  }
-  body.xs-like-heat-on .comment-entry:hover {
-    outline-color: color-mix(in srgb, var(--xs-ac) 36%, transparent);
-    transform: translateY(-1px);
-    transition: box-shadow .1s ease-in, transform .08s ease-in, background-color .1s ease-in, outline-color .1s ease-in;
-  }
-  /* 楼中楼热度高亮 */
-  .child { --xs-heat: 0; position: relative; }
-  body.xs-like-heat-on .child { transition: background-color .4s ease-out, box-shadow .4s ease-out; }
-  body.xs-like-heat-on .child::after {
-    content: "";
-    position: absolute;
-    left: -14px;
-    top: 6px;
-    bottom: 6px;
-    width: 4px;
-    border-radius: 999px;
-    background: var(--xs-ac);
-    opacity: var(--xs-child-heat-opacity, 0);
-  }
-  body.xs-like-heat-on .child {
-    background-color: color-mix(in srgb, var(--xs-ac) calc(var(--xs-heat) * 10%), var(--xs-gray-s));
-    border-radius: 6px;
-    padding-left: 8px;
-    padding-right: 8px;
-  }
-  body.xs-like-heat-on .child:hover {
-    background-color: color-mix(in srgb, var(--xs-ac) calc(var(--xs-heat) * 10% + 6%), var(--xs-gray-s));
-    transition: background-color .1s ease-in;
-  }
-
-    .user-filter-bar {
-    display:none; align-items:center; gap:10px; margin-top:12px; padding:9px 12px;
-    border:1px solid var(--xs-ac-b); border-radius:10px; background:var(--xs-ac-s); color:var(--xs-ac-d); font-size:13px;
-  }
-  .user-filter-bar.is-active { display:flex; }
-  .user-filter-bar button {
-    margin-left:auto; border:1px solid var(--xs-ac-b); background:var(--xs-card); color:var(--xs-ac-d);
-    border-radius:999px; padding:4px 10px; cursor:pointer;
-  }
-
-  .water-filter-status { display:none; align-items:center; gap:10px; margin-top:8px; padding:8px 12px; border:1px solid var(--xs-ac-b); border-radius:10px; background:var(--xs-ac-s); color:var(--xs-ac-d); font-size:12px; }
-  .water-filter-status.is-active { display:flex; }
-  .is-water-hidden { display:none !important; }
-  .comment-entry.is-water-parent > .entry-main > .content { display:none; }
-  .comment-entry.is-water-parent > .entry-main::before { content:'该一级回帖被判定为水贴，已隐藏正文并保留有效楼中楼。'; display:block; margin:0 0 8px; padding:7px 10px; border:1px dashed var(--xs-border); border-radius:8px; color:var(--xs-muted); font-size:12px; }
-  .xs-water-modal { position:fixed; inset:0; z-index:100001; display:none; align-items:center; justify-content:center; padding:20px; background:rgba(15,23,42,.58); backdrop-filter:blur(3px); }
-  .xs-water-modal.is-open { display:flex; }
-  .xs-water-dialog { width:min(620px, 96vw); max-height:90vh; overflow:auto; padding:20px; border:1px solid var(--xs-border); border-radius:16px; background:var(--xs-card); color:var(--xs-text); box-shadow:0 24px 80px rgba(0,0,0,.28); }
-  .xs-water-dialog h3 { margin:0 0 6px; font-size:18px; }
-  .xs-water-help { margin:0 0 14px; color:var(--xs-sub); font-size:12px; line-height:1.55; }
-  .xs-water-dialog label { display:block; margin:12px 0 6px; color:var(--xs-sub); font-size:12px; font-weight:700; }
-  .xs-water-dialog textarea { width:100%; min-height:112px; resize:vertical; padding:10px 12px; border:1px solid var(--xs-border); border-radius:10px; background:var(--xs-gray-s); color:var(--xs-text); font:13px/1.55 'Cascadia Code',Consolas,monospace; outline:none; }
-  .xs-water-dialog textarea:focus { border-color:var(--xs-ac-b); box-shadow:0 0 0 3px color-mix(in srgb,var(--xs-ac) 12%,transparent); }
-  .xs-water-checks { display:flex; flex-wrap:wrap; gap:12px 18px; margin-top:12px; color:var(--xs-sub); font-size:12px; }
-  .xs-water-checks label { display:inline-flex; align-items:center; gap:6px; margin:0; font-weight:500; cursor:pointer; }
-  .xs-water-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:18px; }
-  .xs-water-actions button { border:1px solid var(--xs-border); border-radius:999px; background:var(--xs-gray-s); color:var(--xs-text); padding:6px 12px; cursor:pointer; font-size:12px; }
-  .xs-water-actions button.primary { border-color:var(--xs-ac-b); background:var(--xs-ac-s); color:var(--xs-ac-d); font-weight:700; }
-  .xs-water-message { min-height:18px; margin-top:10px; color:var(--xs-green); font-size:12px; }
-  .xs-water-file { display:none; }
-
-
-  /* 回到顶部（靛蓝点缀） */
-  .global-top-button { position:fixed; right:22px; bottom:22px; z-index:9999; width:44px; height:44px; border:0; border-radius:999px; background:var(--xs-ac); color:#fff; cursor:pointer; box-shadow:0 4px 16px rgba(99,102,241,.30); display:inline-flex; align-items:center; justify-content:center; gap:0; overflow:hidden; white-space:nowrap; transition:width .18s ease, transform .15s ease, box-shadow .15s ease; }
-  .global-top-button .top-icon { font-size:18px; line-height:1; font-weight:800; flex:0 0 auto; }
-  .global-top-button .top-label { max-width:0; margin-left:0; opacity:0; overflow:hidden; font-size:13px; font-weight:600; transition:max-width .18s ease, opacity .15s ease, margin-left .18s ease; }
-  .global-top-button:hover { width:112px; transform:translateY(-2px); box-shadow:0 8px 24px rgba(99,102,241,.38); }
-  .global-top-button:hover .top-label { margin-left:7px; max-width:72px; opacity:1; }
-
-
-  .reading-toolbar .global-top-button {
-    position: static;
-    right: auto;
-    bottom: auto;
-    width: auto;
-    height: 34px;
-    padding: 0 13px;
-    background: color-mix(in srgb, var(--xs-card) 82%, var(--xs-ac-s));
-    color: var(--xs-ac-d);
-    box-shadow: 0 8px 24px rgba(15,23,42,.08), 0 1px 4px rgba(15,23,42,.06);
-  }
-  .reading-toolbar .global-top-button .top-label { max-width: none; opacity: 1; margin-left: 4px; }
-  .reading-toolbar .global-top-button:hover { width: auto; }
-
-  /* 页脚 */
-  .footer { color:var(--xs-muted); font-size:12px; text-align:center; position:fixed; bottom:0; left:0; right:0; padding:6px 16px; background:color-mix(in srgb, var(--xs-bg) 85%, transparent); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); z-index:10; border-top:1px solid var(--xs-sep); }
-  .footer a { color:var(--xs-ac); text-decoration:none; font-weight:600; }
-  .footer a:hover { text-decoration:underline; }
-
-  /* ── 帖子来源（跨平台转发） ── */
-  .xs-source {
-    display: inline-flex; align-items: center; gap: 6px;
-    margin-bottom: 12px;
-    padding: 5px 12px 5px 9px;
-    border: 1px solid var(--xs-border);
-    border-radius: 999px;
-    background: var(--xs-gray-s);
-    color: var(--xs-sub);
-    font-size: 12px;
-    line-height: 1;
-  }
-  .xs-source-icon { font-size: 13px; color: var(--xs-muted); }
-  .xs-source-text { font-weight: 500; }
-  .xs-source-link {
-    color: var(--xs-ac-d);
-    text-decoration: none;
-    font-weight: 600;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: var(--xs-ac-s);
-    border: 1px solid var(--xs-ac-b);
-    font-size: 11px;
-    margin-left: 2px;
-  }
-  .xs-source-link:hover { background: var(--xs-ac-b); }
-
-  /* ── 代码块 ── */
-  .content pre {
-    margin: 12px 0;
-    padding: 14px 18px;
-    background: #1a1d23;
-    color: #e2e8f0;
-    border-radius: 10px;
-    overflow-x: auto;
-    font-family: 'Cascadia Code', 'Fira Code', Consolas, 'Courier New', monospace;
-    font-size: 13px;
-    line-height: 1.65;
-    tab-size: 2;
-    white-space: pre;
-    border: 1px solid rgba(255,255,255,.06);
-  }
-  @media (prefers-color-scheme: dark) {
-    .content pre { background: #0d0f12; border-color: rgba(255,255,255,.08); }
-  }
-  html[data-xs-mode="dark"] .content pre { background: #0d0f12; border-color: rgba(255,255,255,.08); }
-  html[data-xs-mode="light"] .content pre { background: #1e293b; border-color: rgba(255,255,255,.06); }
-  /* 代码块内的链接 */
-  .content pre a { color: #93c5fd; text-decoration: none; }
-  .content pre a:hover { text-decoration: underline; color: #bfdbfe; }
-  /* 语法高亮 token（Prism.js 常见类） */
-  .content pre .token.comment,.content pre .token.prolog,.content pre .token.doctype,.content pre .token.cdata { color:#718096; }
-  .content pre .token.string,.content pre .token.attr-value { color:#a8d8a8; }
-  .content pre .token.keyword,.content pre .token.selector,.content pre .token.important { color:#c792ea; }
-  .content pre .token.function,.content pre .token.method { color:#82aaff; }
-  .content pre .token.number,.content pre .token.boolean { color:#f78c6c; }
-  .content pre .token.property,.content pre .token.attr-name { color:#ffcb6b; }
-  .content pre .token.operator,.content pre .token.punctuation { color:#89ddff; }
-  .content pre .token.url { color:#93c5fd; text-decoration:underline; }
-  /* 行内 code（正文中的行内代码片段） */
-  .content code:not(pre code) {
-    font-family: 'Cascadia Code', 'Fira Code', Consolas, 'Courier New', monospace;
-    font-size: 0.875em;
-    background: var(--xs-gray-s);
-    border: 1px solid var(--xs-border);
-    border-radius: 5px;
-    padding: 1px 5px;
-    color: var(--xs-ac-d);
-  }
-  @media (prefers-color-scheme: dark) {
-    .content code:not(pre code) { color: var(--xs-ac); }
-  }
-  html[data-xs-mode="dark"] .content code:not(pre code) { color: var(--xs-ac); }
-  html[data-xs-mode="light"] .content code:not(pre code) { color: var(--xs-ac-d); }
-
-  /* 配置页主题覆盖 */
-  ${buildExportThemeCss(options)}
-
-
-  .content img:not([data-class="editor-emoji-insert"]):not([data-emoji-type]) { cursor: zoom-in; }
-  .xs-img-lightbox { position:fixed; inset:0; z-index:99999; display:none; align-items:center; justify-content:center; padding:32px; background:rgba(15,23,42,.72); backdrop-filter: blur(4px); }
-  .xs-img-lightbox.is-open { display:flex; }
-  .xs-img-lightbox img { max-width:min(96vw, 1280px); max-height:90vh; border-radius:12px; box-shadow:0 20px 60px rgba(0,0,0,.35); background:#fff; }
-  .xs-img-lightbox-close { position:fixed; right:22px; top:18px; width:38px; height:38px; border-radius:999px; border:1px solid rgba(255,255,255,.35); background:rgba(255,255,255,.18); color:#fff; font-size:24px; line-height:34px; cursor:pointer; }
-  .xs-img-lightbox-caption { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); max-width:90vw; padding:6px 12px; border-radius:999px; background:rgba(255,255,255,.18); color:#fff; font-size:12px; }
-
-  @media print {
-    body { background:#fff; }
-    .page { max-width:none; margin:0; padding:0; }
-    .export-notice { display:none; }
-    .entry-card { box-shadow:none; border:1px solid #eee; page-break-inside:avoid; break-inside:avoid; }
-    .global-top-button, .reading-toolbar { display:none; }
-    a { color:#000; }
-  }
-</style>
-</head>
-<body class="hide-child-summaries">
-<div class="page">
-  ${renderVideoSkipNotice(data.resourceStats)}
-  <article class="entry-card topic-entry">
-    ${renderUserSidebar(data.post.authorProfile, data.post.author, options)}
-    <main class="entry-main">
-      ${renderBreadcrumb(data.post.breadcrumb, options)}
-      <h1>${compactMode ? "" : renderStatusBadge(data.post.status)}${escapeHtml(title)}</h1>
-      <div class="meta">
-        ${data.post.publishTime ? `<span class="meta-item">${ICON.time}<span>发布于 ${escapeHtml(data.post.publishTime)}</span></span>` : ""}
-        ${data.post.browseCount !== "" && data.post.browseCount != null ? `<span class="meta-item">${ICON.view}<span>${escapeHtml(data.post.browseCount)}</span></span>` : ""}
-        ${data.post.commentCount !== "" && data.post.commentCount != null ? `<span class="meta-item">${ICON.comment}<span>${escapeHtml(data.post.commentCount)}</span></span>` : ""}
-        <span class="meta-item"><span>导出时间：${escapeHtml(generatedAt)}</span></span>
-        ${!compactMode && data.post.url ? `<span class="meta-item"><span>原帖：<a href="${escapeHtml(data.post.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(data.post.url)}</a></span></span>` : ""}
-      </div>
-      ${compactMode ? "" : renderPostSource(data.post.sourceInfo)}
-      ${!compactMode && data.post.tip && !/仅内部可见|禁止外传/.test(data.post.tip) ? `<div class="tip">${escapeHtml(data.post.tip)}</div>` : ""}
-      ${renderStructuredFields(data.post.structuredFields, options)}
-      <div class="content">${data.post.contentHtml || ""}</div>
-      ${renderAttachmentReferences(data.post.attachments, data.post.contentHtml)}
-      ${renderActivityRegistration(data.post.activityRegistration)}
-      ${compactMode ? "" : renderTopicActions(data.post.topicActions)}
-      ${renderVote(data.post.vote, options)}
-    </main>
-  </article>
-  <section class="comments-title-card">
-    <div class="comments-title-head">
-      <h2><span>评论区</span><span class="comments-count">共 ${totalFloors} 楼</span></h2>
-    </div>
-    <div id="xs-user-filter-bar" class="user-filter-bar"><span id="xs-user-filter-text"></span><button id="xs-clear-user-filter" type="button">查看全部</button></div>
-    <div id="xs-water-filter-status" class="water-filter-status"></div>
-  </section>
-  <div id="xs-comments-list" class="comments-list">
-    ${commentsHtml || `<section class="entry-card"><main class="entry-main"><div class="meta">未检测到评论。</div></main></section>`}
-  </div>
-  <div class="footer">${compactMode ? "Generated by 心声帖子导出助手 v1.55" : `Generated by <a href="https://3ms.huawei.com/km/blogs/details/22309505" target="_blank" rel="noreferrer noopener">心声帖子导出助手</a> v1.55`}</div>
-</div>
-<div class="reading-toolbar" aria-label="阅读工具栏">
-  <label class="toolbar-sort" title="评论排序"><span>排序</span><select id="xs-comment-sort"><option value="floorAsc">楼层</option><option value="likeDesc">点赞</option><option value="replyDesc">评论</option></select></label>
-  <button id="xs-toggle-all-children" class="toolbar-btn" type="button">展开全部回帖</button>
-  <button id="xs-toggle-child-summary" class="toolbar-btn" type="button">隐藏楼中楼统计</button>
-  <button id="xs-like-heat-toggle" class="toolbar-btn" type="button">热度高亮</button>
-  <button id="xs-water-filter-toggle" class="toolbar-btn" type="button">过滤水贴</button>
-  <button id="xs-water-filter-settings" class="toolbar-btn" type="button">水贴配置</button>
-  <button id="xs-theme-toggle" class="toolbar-btn" type="button">☀️ 浅色</button>
-  <div id="xs-palette-row" class="toolbar-palette">
-    <button class="palette-dot" data-palette="indigo" style="--dot:#6366f1" title="靛蓝"></button>
-    <button class="palette-dot" data-palette="sky" style="--dot:#0ea5e9" title="天蓝"></button>
-    <button class="palette-dot" data-palette="teal" style="--dot:#14b8a6" title="青绿"></button>
-    <button class="palette-dot" data-palette="rose" style="--dot:#f43f5e" title="樱花粉"></button>
-    <button class="palette-dot" data-palette="peach" style="--dot:#f97316" title="蜜桃橘"></button>
-    <button class="palette-dot" data-palette="gold" style="--dot:#d97706" title="琥珀金"></button>
-    <button class="palette-dot" data-palette="cherry" style="--dot:#dc2626" title="樱桃红"></button>
-    <button class="palette-dot" data-palette="slate" style="--dot:#475569" title="石墨灰"></button>
-  </div>
-  <button class="global-top-button toolbar-btn" type="button" title="回到开头" aria-label="回到开头"><span class="top-icon" aria-hidden="true">↑</span><span class="top-label">顶部</span></button>
-</div>
-<div class="xs-img-lightbox" id="xs-img-lightbox" aria-hidden="true"><button class="xs-img-lightbox-close" type="button" aria-label="关闭">×</button><img alt="图片预览"><div class="xs-img-lightbox-caption"></div></div>
-<div class="xs-water-modal" id="xs-water-modal" aria-hidden="true">
-  <div class="xs-water-dialog" role="dialog" aria-modal="true" aria-labelledby="xs-water-title">
-    <h3 id="xs-water-title">水贴过滤配置</h3>
-    <p class="xs-water-help">配置属于当前阅读者，不包含导出者的自定义规则。安装 1.55 插件并开启“允许访问文件网址”后，规则会自动保存并供所有导出 HTML 共用；未连接插件时仍可导入、导出 JSON。</p>
-    <label for="xs-water-exact-rules">整条匹配规则（每行一条）</label>
-    <textarea id="xs-water-exact-rules" spellcheck="false" placeholder="m&#10;mark&#10;zzxq"></textarea>
-    <label for="xs-water-regex-rules">正则规则（每行一条，可留空）</label>
-    <textarea id="xs-water-regex-rules" spellcheck="false" placeholder="例如：^路过.*$"></textarea>
-    <div class="xs-water-checks">
-      <label><input id="xs-water-ignore-case" type="checkbox">忽略大小写</label>
-      <label><input id="xs-water-ignore-punctuation" type="checkbox">忽略空格和简单标点</label>
-      <label><input id="xs-water-auto-apply" type="checkbox">打开文件时自动过滤</label>
-    </div>
-    <div class="xs-water-message" id="xs-water-message"></div>
-    <div class="xs-water-actions">
-      <button id="xs-water-reset" type="button">恢复默认</button>
-      <button id="xs-water-import" type="button">导入 JSON</button>
-      <button id="xs-water-export" type="button">导出 JSON</button>
-      <button id="xs-water-cancel" type="button">取消</button>
-      <button id="xs-water-save" class="primary" type="button">保存并应用</button>
-    </div>
-    <input id="xs-water-file" class="xs-water-file" type="file" accept="application/json,.json">
-  </div>
-</div>
-<script>
-(() => {
-  const topBtn = document.querySelector('.global-top-button');
-  topBtn?.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
-
-  const list = document.getElementById('xs-comments-list');
-  const sorter = document.getElementById('xs-comment-sort');
-  const toggleAllChildrenBtn = document.getElementById('xs-toggle-all-children');
-  const toggleChildSummaryBtn = document.getElementById('xs-toggle-child-summary');
-  const likeHeatBtn = document.getElementById('xs-like-heat-toggle');
-  const waterFilterBtn = document.getElementById('xs-water-filter-toggle');
-  const waterSettingsBtn = document.getElementById('xs-water-filter-settings');
-  const waterStatus = document.getElementById('xs-water-filter-status');
-  const themeToggleBtn = document.getElementById('xs-theme-toggle');
-  const filterBar = document.getElementById('xs-user-filter-bar');
-  const filterText = document.getElementById('xs-user-filter-text');
-  const clearFilterBtn = document.getElementById('xs-clear-user-filter');
-  const num = (v) => {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : 0;
-  };
-  const norm = (v) => String(v || '').replace(/^@+/, '').replace(/\\s+/g, '').trim();
-  const mentionMaskIdFromHref = (href) => {
-    const match = String(href || '').match(/[?&#]maskId=([^&#]+)/i);
-    if (!match) return '';
-    try { return norm(decodeURIComponent(match[1])); }
-    catch (_) { return norm(match[1]); }
-  };
-
-  const lightbox = document.getElementById('xs-img-lightbox');
-  const lightboxImg = lightbox?.querySelector('img');
-  const lightboxCaption = lightbox?.querySelector('.xs-img-lightbox-caption');
-  function isPreviewableImage(img) {
-    if (!img || img.closest('.user-side') || img.closest('.xs-video-poster') || img.closest('.xs-exported-video')) return false;
-    if (img.matches('[data-class="editor-emoji-insert"], [data-emoji-type], .custom-emoji-wraper img')) return false;
-    const rect = img.getBoundingClientRect();
-    return (img.naturalWidth || rect.width) >= 80 || (img.naturalHeight || rect.height) >= 80;
-  }
-  function closeLightbox() {
-    if (!lightbox) return;
-    lightbox.classList.remove('is-open');
-    lightbox.setAttribute('aria-hidden', 'true');
-    if (lightboxImg) lightboxImg.removeAttribute('src');
-  }
-  document.addEventListener('click', (ev) => {
-    const img = ev.target.closest?.('.content img');
-    if (!isPreviewableImage(img) || !lightbox || !lightboxImg) return;
-    ev.preventDefault();
-    lightboxImg.src = img.currentSrc || img.src;
-    if (lightboxCaption) lightboxCaption.textContent = img.getAttribute('alt') || img.getAttribute('data-original-src') || '点击空白处或按 Esc 关闭';
-    lightbox.classList.add('is-open');
-    lightbox.setAttribute('aria-hidden', 'false');
-  });
-  lightbox?.addEventListener('click', (ev) => {
-    if (ev.target === lightbox || ev.target.closest('.xs-img-lightbox-close')) closeLightbox();
-  });
-  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeLightbox(); });
-
-  function sortComments(mode) {
-    if (!list) return;
-    const cards = Array.from(list.querySelectorAll('.comment-entry'));
-    const pinnedFirst = (a, b) => num(b.dataset.pinned) - num(a.dataset.pinned);
-    const byFloorAsc = (a, b) => pinnedFirst(a, b) || num(a.dataset.floor) - num(b.dataset.floor) || num(a.dataset.originalIndex) - num(b.dataset.originalIndex);
-    const byLikeDesc = (a, b) => pinnedFirst(a, b) || num(b.dataset.likeTotal) - num(a.dataset.likeTotal) || byFloorAsc(a, b);
-    const byReplyDesc = (a, b) => pinnedFirst(a, b) || num(b.dataset.replyTotal) - num(a.dataset.replyTotal) || byFloorAsc(a, b);
-    const compare = mode === 'likeDesc' ? byLikeDesc : mode === 'replyDesc' ? byReplyDesc : byFloorAsc;
-    cards.sort(compare).forEach((card) => list.appendChild(card));
-  }
-  sorter?.addEventListener('change', () => sortComments(sorter.value));
-
-  function updateCollapsedButtons() {
-    document.querySelectorAll('.children.collapsible').forEach((box) => {
-      const btn = box.querySelector('.child-toggle-btn');
-      if (!btn) return;
-      const total = num(box.dataset.childCount);
-      const collapsed = box.classList.contains('is-collapsed');
-      btn.textContent = collapsed ? ('展开全部 ' + total + ' 条回帖') : '折叠回帖';
-    });
-  }
-  updateCollapsedButtons();
-  document.addEventListener('click', (ev) => {
-    const toggle = ev.target.closest?.('.child-toggle-btn');
-    if (toggle) {
-      const box = toggle.closest('.children.collapsible');
-      box?.classList.toggle('is-collapsed');
-      updateCollapsedButtons();
-      updateGlobalChildrenButton();
-      return;
-    }
-    const only = ev.target.closest?.('.only-user-btn');
-    if (only) {
-      applyUserFilter(only.dataset.user || '');
-    }
-  });
-  function updateGlobalChildrenButton() {
-    if (!toggleAllChildrenBtn) return;
-    const boxes = Array.from(document.querySelectorAll('.children.collapsible'));
-    if (!boxes.length) {
-      toggleAllChildrenBtn.textContent = '无可折叠回帖';
-      toggleAllChildrenBtn.disabled = true;
-      return;
-    }
-    const hasCollapsed = boxes.some((box) => box.classList.contains('is-collapsed'));
-    toggleAllChildrenBtn.textContent = hasCollapsed ? '展开全部回帖' : '折叠全部回帖';
-    toggleAllChildrenBtn.disabled = false;
-  }
-  function updateChildSummaryButton() {
-    if (!toggleChildSummaryBtn) return;
-    const hasSummary = Boolean(document.querySelector('.children-summary'));
-    if (!hasSummary) {
-      toggleChildSummaryBtn.textContent = '无楼中楼统计';
-      toggleChildSummaryBtn.disabled = true;
-      return;
-    }
-    toggleChildSummaryBtn.disabled = false;
-    toggleChildSummaryBtn.textContent = document.body.classList.contains('hide-child-summaries') ? '显示楼中楼统计' : '隐藏楼中楼统计';
-  }
-  function updateLikeHeatButton() {
-    if (!likeHeatBtn) return;
-    likeHeatBtn.textContent = document.body.classList.contains('xs-like-heat-on') ? '关闭热度高亮' : '热度高亮';
-  }
-  function prepareLikeHeat() {
-    const cards = Array.from(document.querySelectorAll('.comment-entry'));
-    const maxLike = Math.max(0, ...cards.map((card) => num(card.dataset.likeTotal)));
-    cards.forEach((card) => {
-      const ratio = maxLike ? Math.max(0, Math.min(1, num(card.dataset.likeTotal) / maxLike)) : 0;
-      card.style.setProperty('--xs-heat', ratio.toFixed(3));
-      card.style.setProperty('--xs-heat-opacity', (0.25 + ratio * 0.75).toFixed(3));
-      card.style.setProperty('--xs-heat-shadow-blur', Math.round(6 + ratio * 24) + 'px');
-    });
-    /* 楼中楼热度 */
-    const allChildren = Array.from(document.querySelectorAll('.child'));
-    const childLikes = allChildren.map((el) => {
-      const likeTxt = el.querySelector('.meta-item:last-child span:last-child')?.textContent || '0';
-      return num(likeTxt);
-    });
-    const maxChildLike = Math.max(0, ...childLikes);
-    allChildren.forEach((el, i) => {
-      const ratio = maxChildLike ? Math.max(0, Math.min(1, childLikes[i] / maxChildLike)) : 0;
-      el.style.setProperty('--xs-heat', ratio.toFixed(3));
-      el.style.setProperty('--xs-child-heat-opacity', (ratio * 0.8).toFixed(3));
-    });
-  }
-  toggleAllChildrenBtn?.addEventListener('click', () => {
-    const boxes = Array.from(document.querySelectorAll('.children.collapsible'));
-    const hasCollapsed = boxes.some((box) => box.classList.contains('is-collapsed'));
-    boxes.forEach((box) => box.classList.toggle('is-collapsed', !hasCollapsed));
-    updateCollapsedButtons();
-    updateGlobalChildrenButton();
-  });
-  toggleChildSummaryBtn?.addEventListener('click', () => {
-    document.body.classList.toggle('hide-child-summaries');
-    updateChildSummaryButton();
-  });
-  likeHeatBtn?.addEventListener('click', () => {
-    prepareLikeHeat();
-    document.body.classList.toggle('xs-like-heat-on');
-    updateLikeHeatButton();
-  });
-
-  /* ── 浅色/深色切换 ── */
-  function resolveTheme() {
-    const cur = document.documentElement.dataset.xsMode;
-    if (cur === 'light' || cur === 'dark') return cur;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  }
-  function applyTheme(mode) {
-    document.documentElement.dataset.xsMode = mode;
-    updateThemeButton();
-  }
-  function updateThemeButton() {
-    if (!themeToggleBtn) return;
-    const isDark = resolveTheme() === 'dark';
-    themeToggleBtn.textContent = isDark ? '☀️ 浅色' : '🌙 深色';
-  }
-  applyTheme(resolveTheme());
-  themeToggleBtn?.addEventListener('click', () => {
-    applyTheme(resolveTheme() === 'dark' ? 'light' : 'dark');
-  });
-
-  /* ── 主题色切换 ── */
-  function applyPalette(name) {
-    document.documentElement.dataset.xsPalette = name;
-    document.querySelectorAll('.palette-dot').forEach((d) => d.classList.toggle('is-active', d.dataset.palette === name));
-    const activeDot = document.querySelector('.palette-dot[data-palette="' + name + '"]');
-    const paletteRow = document.getElementById('xs-palette-row');
-    if (activeDot && paletteRow) paletteRow.style.setProperty('--xs-active-dot', getComputedStyle(activeDot).getPropertyValue('--dot'));
-  }
-  const initPalette = document.documentElement.dataset.xsPalette || '${escapeHtml(options.themeColor || "indigo")}';
-  applyPalette(initPalette);
-  document.getElementById('xs-palette-row')?.addEventListener('click', (ev) => {
-    const dot = ev.target.closest?.('.palette-dot');
-    if (dot?.dataset.palette) applyPalette(dot.dataset.palette);
-  });
-
-  prepareLikeHeat();
-  updateGlobalChildrenButton();
-  updateChildSummaryButton();
-  updateLikeHeatButton();
-
-  const mentionReturnBtn = document.createElement('button');
-  mentionReturnBtn.id = 'xs-mention-return-button';
-  mentionReturnBtn.className = 'mention-return-btn';
-  mentionReturnBtn.type = 'button';
-  mentionReturnBtn.hidden = true;
-  mentionReturnBtn.textContent = '↩ 返回原回复';
-  let mentionClearTimer = 0;
-  let mentionNavigation = null;
-  let mentionReturnPulseTimer = 0;
-
-  function getMessageContent(scope) {
-    if (!scope) return null;
-    return scope.classList.contains('child')
-      ? scope.querySelector(':scope > .content')
-      : scope.querySelector(':scope > .entry-main > .content');
-  }
-  function getMessageHead(scope) {
-    if (!scope) return null;
-    return scope.classList.contains('child')
-      ? scope.querySelector(':scope > .comment-head')
-      : scope.querySelector(':scope > .entry-main > .comment-head');
-  }
-  function getMessageDisplayParts(scope) {
-    return [getMessageHead(scope), getMessageContent(scope)].filter(Boolean);
-  }
-  function getMessageScrollAnchor(scope) {
-    return getMessageHead(scope) || getMessageContent(scope) || scope;
-  }
-  function getMentionPreviewHost(scope) {
-    if (!scope) return null;
-    return scope.classList.contains('child')
-      ? scope.querySelector(':scope > .xs-mention-preview')
-      : scope.querySelector(':scope > .entry-main > .xs-mention-preview');
-  }
-  function createMentionLink(name, maskId = '') {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'xs-mention-link';
-    button.dataset.mentionName = name;
-    if (maskId) button.dataset.mentionMaskId = maskId;
-    button.title = '点击跳转到当前楼层内该用户最近一条消息';
-    button.textContent = '@' + name;
-    return button;
-  }
-  function getMentionMaskId(link) {
-    return norm(link?.dataset?.mentionMaskId || mentionMaskIdFromHref(link?.getAttribute?.('href') || ''));
-  }
-  function decoratePlainMentionText(root, knownAuthors) {
-    if (!root) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode);
-    const mentionPattern = /(^|[\\s\\u00a0，,。；;：:()（）<>！!？?、【】\\[\\]“”"'])@([^\\s@，,。；;：:()（）<>！!？?、【】\\[\\]“”"']+)/g;
-    nodes.forEach((node) => {
-      const parent = node.parentElement;
-      if (!parent || parent.closest('a,button,script,style,code,pre,textarea,.xs-mention-preview')) return;
-      const text = node.nodeValue || '';
-      mentionPattern.lastIndex = 0;
-      if (!mentionPattern.test(text)) return;
-      mentionPattern.lastIndex = 0;
-      const fragment = document.createDocumentFragment();
-      let lastIndex = 0;
-      let match;
-      while ((match = mentionPattern.exec(text))) {
-        if (match.index > lastIndex) fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
-        if (match[1]) fragment.appendChild(document.createTextNode(match[1]));
-        const name = norm(match[2]);
-        if (name && knownAuthors.has(name)) fragment.appendChild(createMentionLink(name));
-        else fragment.appendChild(document.createTextNode('@' + match[2]));
-        lastIndex = match.index + match[0].length;
-      }
-      if (lastIndex < text.length) fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
-      node.replaceWith(fragment);
-    });
-  }
-  function prepareMentionLinks() {
-    const knownAuthors = new Set(Array.from(document.querySelectorAll('.comment-entry, .child')).map((item) => norm(item.dataset.authorName)).filter(Boolean));
-    document.querySelectorAll('.comment-entry .content, .child > .content').forEach((content) => decoratePlainMentionText(content, knownAuthors));
-    document.querySelectorAll('.content a.system_user_at_link, .content a[href*="/next/space/#/mask"], .content .xs-mention-link').forEach((link) => {
-      const name = norm(link.dataset.mentionName || link.textContent);
-      if (!name) return;
-      link.classList.add('xs-mention-link');
-      link.dataset.mentionName = name;
-      const maskId = getMentionMaskId(link);
-      if (maskId) link.dataset.mentionMaskId = maskId;
-      link.title = '点击跳转到当前楼层内该用户最近一条消息';
-    });
-  }
-  function extractMentions(scope) {
-    const mentions = new Map();
-    if (!scope) return mentions;
-    const addMention = (name, maskId = '') => {
-      const key = norm(name);
-      if (!key) return;
-      const id = norm(maskId);
-      const current = mentions.get(key);
-      if (!current || (!current.maskId && id)) mentions.set(key, { name: key, maskId: id });
-    };
-    scope.querySelectorAll('.xs-mention-link, a.system_user_at_link, a[href*="/next/space/#/mask"]').forEach((a) => {
-      addMention(a.dataset.mentionName || a.textContent, getMentionMaskId(a));
-    });
-    const text = scope.textContent || '';
-    const re = /(^|[\\s\\u00a0，,。；;：:()（）<>！!？?、【】\\[\\]“”"'])@([^\\s@，,。；;：:()（）<>！!？?、【】\\[\\]“”"']+)/g;
-    let m;
-    while ((m = re.exec(text))) addMention(m[2]);
-    return mentions;
-  }
-  function clearMentionContexts() {
-    window.clearTimeout(mentionClearTimer);
-    document.querySelectorAll('.is-mention-target').forEach((el) => el.classList.remove('is-mention-target'));
-    document.querySelectorAll('.xs-mention-preview.is-visible').forEach((host) => {
-      host.classList.remove('is-visible');
-      host.hidden = true;
-      host.replaceChildren();
-    });
-  }
-  function scheduleClearMentionContexts() {
-    window.clearTimeout(mentionClearTimer);
-    mentionClearTimer = window.setTimeout(clearMentionContexts, 120);
-  }
-  function isPreviousMessage(candidate, source) {
-    const sourceOrder = num(source.dataset.messageOrder);
-    const candidateOrder = num(candidate.dataset.messageOrder);
-    const sourceTime = num(source.dataset.messageTime);
-    const candidateTime = num(candidate.dataset.messageTime);
-    if (sourceTime > 0 && candidateTime > 0) {
-      return candidateTime < sourceTime || (candidateTime === sourceTime && candidateOrder < sourceOrder);
-    }
-    return candidateOrder < sourceOrder;
-  }
-  function isLaterCandidate(candidate, best) {
-    if (!best) return true;
-    const candidateTime = num(candidate.dataset.messageTime);
-    const bestTime = num(best.dataset.messageTime);
-    if (candidateTime > 0 || bestTime > 0) {
-      if (candidateTime !== bestTime) return candidateTime > bestTime;
-    }
-    return num(candidate.dataset.messageOrder) > num(best.dataset.messageOrder);
-  }
-  function findLatestPreviousInCandidates(source, candidates, matcher) {
-    let best = null;
-    candidates.forEach((item) => {
-      if (item === source || !matcher(item)) return;
-      if (!isPreviousMessage(item, source)) return;
-      if (isLaterCandidate(item, best)) best = item;
-    });
-    return best;
-  }
-  function findLatestPreviousByAuthor(source, authorKey, mentionMaskId = '') {
-    const thread = source?.classList?.contains('comment-entry') ? source : source?.closest?.('.comment-entry');
-    const localCandidates = thread ? [thread, ...thread.querySelectorAll('.child')] : [];
-    const allCandidates = Array.from(document.querySelectorAll('.comment-entry, .child'));
-    const expectedMaskId = norm(mentionMaskId);
-    const matchesName = (item) => norm(item?.dataset?.authorName) === authorKey;
-
-    if (expectedMaskId) {
-      const matchesMaskId = (item) => norm(item?.dataset?.authorMaskId) === expectedMaskId;
-      // maskId 是唯一身份标识：先精确匹配当前线程，再精确匹配全帖，避免同名用户误命中。
-      const localExact = findLatestPreviousInCandidates(source, localCandidates, matchesMaskId);
-      if (localExact) return localExact;
-      const globalExact = findLatestPreviousInCandidates(source, allCandidates, matchesMaskId);
-      if (globalExact) return globalExact;
-    }
-
-    // 无 maskId 或旧数据未保存 maskId 时，再按昵称匹配；仍然优先当前楼层线程。
-    const localByName = findLatestPreviousInCandidates(source, localCandidates, matchesName);
-    if (localByName) return localByName;
-    return findLatestPreviousInCandidates(source, allCandidates, matchesName);
-  }
-  function isMessageInCurrentViewport(target) {
-    if (!target?.isConnected) return false;
-    const viewport = window.visualViewport;
-    const viewportTop = viewport ? viewport.offsetTop : 0;
-    const viewportLeft = viewport ? viewport.offsetLeft : 0;
-    const viewportHeight = viewport?.height || window.innerHeight || document.documentElement.clientHeight || 0;
-    const viewportWidth = viewport?.width || window.innerWidth || document.documentElement.clientWidth || 0;
-    const viewportBottom = viewportTop + viewportHeight;
-    const viewportRight = viewportLeft + viewportWidth;
-    return getMessageDisplayParts(target).some((part) => {
-      if (!part?.getClientRects().length) return false;
-      const style = window.getComputedStyle(part);
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
-      const rect = part.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
-      const visibleWidth = Math.min(rect.right, viewportRight) - Math.max(rect.left, viewportLeft);
-      const visibleHeight = Math.min(rect.bottom, viewportBottom) - Math.max(rect.top, viewportTop);
-      const requiredWidth = Math.min(32, Math.max(6, rect.width * 0.12));
-      const requiredHeight = Math.min(36, Math.max(8, rect.height * 0.2));
-      return visibleWidth >= requiredWidth && visibleHeight >= requiredHeight;
-    });
-  }
-  function summarizeMessage(target) {
-    const content = getMessageContent(target);
-    if (!content) return '未找到可显示的消息内容';
-    let summary = String(content.innerText || content.textContent || '').replace(/\\s+/g, ' ').trim();
-    const media = [];
-    if (content.querySelector('video, .xs-exported-video')) media.push('视频');
-    const normalImages = Array.from(content.querySelectorAll('img')).filter((img) => !img.matches('[data-class="editor-emoji-insert"], [data-emoji-type], .custom-emoji-wraper img'));
-    if (normalImages.length) media.push(normalImages.length > 1 ? (normalImages.length + ' 张图片') : '图片');
-    if (!summary && media.length) summary = '[' + media.join('、') + ']';
-    else if (summary && media.length) summary += ' [' + media.join('、') + ']';
-    if (!summary) summary = '（空消息）';
-    return summary.length > 260 ? summary.slice(0, 260) + '…' : summary;
-  }
-  function revealMentionTarget(target) {
-    const changes = { expandedBox: null, forcedCard: null };
-    const collapsedBox = target.closest('.children.collapsible.is-collapsed');
-    if (collapsedBox) {
-      changes.expandedBox = collapsedBox;
-      collapsedBox.classList.remove('is-collapsed');
-      updateCollapsedButtons();
-      updateGlobalChildrenButton();
-    }
-    const card = target.classList.contains('comment-entry') ? target : target.closest('.comment-entry');
-    if (card?.classList.contains('is-filter-hidden')) {
-      changes.forcedCard = card;
-      card.classList.add('xs-mention-jump-reveal');
-    }
-    return changes;
-  }
-  function getMentionReturnButtonHost(target) {
-    const head = getMessageHead(target);
-    return head?.querySelector('.author-tools') || head;
-  }
-  function mountMentionReturnButton(target, mentionName) {
-    const host = getMentionReturnButtonHost(target);
-    if (!host) {
-      mentionReturnBtn.hidden = true;
-      mentionReturnBtn.remove();
-      return;
-    }
-    mentionReturnBtn.textContent = '↩ 返回原回复';
-    mentionReturnBtn.title = '返回点击 @' + mentionName + ' 前所在的回复';
-    mentionReturnBtn.hidden = false;
-    // author-tools 内依次为：用户名、只看TA、返回原回复。
-    host.appendChild(mentionReturnBtn);
-  }
-  function resetMentionNavigation({ restoreLayout = true } = {}) {
-    window.clearTimeout(mentionReturnPulseTimer);
-    document.querySelectorAll('.is-mention-jump-target,.is-mention-return-target').forEach((el) => {
-      el.classList.remove('is-mention-jump-target', 'is-mention-return-target');
-    });
-    if (mentionNavigation && restoreLayout) {
-      mentionNavigation.forcedCard?.classList.remove('xs-mention-jump-reveal');
-      if (mentionNavigation.expandedBox && mentionNavigation.wasCollapsed) {
-        mentionNavigation.expandedBox.classList.add('is-collapsed');
-        updateCollapsedButtons();
-        updateGlobalChildrenButton();
-      }
-    }
-    mentionNavigation = null;
-    mentionReturnBtn.hidden = true;
-    mentionReturnBtn.textContent = '↩ 返回原回复';
-    mentionReturnBtn.remove();
-  }
-  function jumpToMentionTarget(source, target, mentionName) {
-    if (!source || !target) return;
-    clearMentionContexts();
-    resetMentionNavigation();
-    const wasCollapsed = Boolean(target.closest('.children.collapsible.is-collapsed'));
-    const changes = revealMentionTarget(target);
-    mentionNavigation = {
-      source,
-      target,
-      mentionName,
-      returnScrollY: window.scrollY,
-      wasCollapsed,
-      expandedBox: changes.expandedBox,
-      forcedCard: changes.forcedCard,
-    };
-    target.classList.add('is-mention-jump-target');
-    mountMentionReturnButton(target, mentionName);
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        getMessageScrollAnchor(target)?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-      });
-    });
-  }
-  function returnFromMentionJump() {
-    const state = mentionNavigation;
-    if (!state) return;
-    const source = state.source;
-    state.target?.classList.remove('is-mention-jump-target');
-    state.forcedCard?.classList.remove('xs-mention-jump-reveal');
-    if (state.expandedBox && state.wasCollapsed) {
-      state.expandedBox.classList.add('is-collapsed');
-      updateCollapsedButtons();
-      updateGlobalChildrenButton();
-    }
-    mentionNavigation = null;
-    mentionReturnBtn.hidden = true;
-    mentionReturnBtn.remove();
-    if (source?.isConnected) {
-      source.classList.add('is-mention-return-target');
-      getMessageScrollAnchor(source)?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-      mentionReturnPulseTimer = window.setTimeout(() => source.classList.remove('is-mention-return-target'), 2200);
-    } else {
-      window.scrollTo({ top: state.returnScrollY, behavior: 'smooth' });
-    }
-  }
-  function appendMentionPreview(host, mentionName, target, source) {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'xs-mention-preview-item';
-    item.title = '点击跳转到这条消息';
-    const title = document.createElement('div');
-    title.className = 'xs-mention-preview-title';
-    const author = target.dataset.authorName || mentionName;
-    const time = target.dataset.messageTimeText || '';
-    const floorText = target.classList.contains('comment-entry')
-      ? (target.querySelector(':scope > .entry-main .floor')?.textContent || '')
-      : '';
-    const authorSuffix = norm(author) === norm(mentionName) ? '' : '：' + author;
-    title.textContent = '@' + mentionName + ' 最近一条消息' + authorSuffix + (floorText ? ' · ' + floorText : '') + (time ? ' · ' + time : '');
-    const body = document.createElement('div');
-    body.className = 'xs-mention-preview-body';
-    body.textContent = summarizeMessage(target);
-    const hint = document.createElement('div');
-    hint.className = 'xs-mention-preview-hint';
-    hint.textContent = '原消息不在当前显示范围内，点击可跳转';
-    item.append(title, body, hint);
-    item.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      jumpToMentionTarget(source, target, mentionName);
-    });
-    host.appendChild(item);
-  }
-  function showMentionContext(source) {
-    clearMentionContexts();
-    if (!source) return;
-    const content = getMessageContent(source);
-    const mentions = extractMentions(content);
-    if (!mentions.size) return;
-    const host = getMentionPreviewHost(source);
-    if (!host) return;
-    let previewCount = 0;
-    mentions.forEach(({ name, maskId }) => {
-      const target = findLatestPreviousByAuthor(source, name, maskId);
-      if (!target) return;
-      target.classList.add('is-mention-target');
-      if (!isMessageInCurrentViewport(target)) {
-        appendMentionPreview(host, name, target, source);
-        previewCount += 1;
-      }
-    });
-    if (previewCount) {
-      host.hidden = false;
-      host.classList.add('is-visible');
-    }
-  }
-  prepareMentionLinks();
-  mentionReturnBtn.addEventListener('click', (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    returnFromMentionJump();
-  });
-  document.addEventListener('click', (ev) => {
-    const mention = ev.target.closest?.('.xs-mention-link, a.system_user_at_link, a[href*="/next/space/#/mask"]');
-    if (!mention || mention.closest('.xs-mention-preview-item')) return;
-    const source = mention.closest('.child, .comment-entry');
-    const sourceContent = getMessageContent(source);
-    const mentionName = norm(mention.dataset.mentionName || mention.textContent);
-    const mentionMaskId = getMentionMaskId(mention);
-    if (!source || !sourceContent?.contains(mention) || !mentionName) return;
-    const target = findLatestPreviousByAuthor(source, mentionName, mentionMaskId);
-    if (!target) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    jumpToMentionTarget(source, target, mentionName);
-  });
-  document.addEventListener('mouseover', (ev) => {
-    const source = ev.target.closest?.('.child, .comment-entry');
-    if (!source || (ev.relatedTarget && source.contains(ev.relatedTarget))) return;
-    showMentionContext(source);
-  });
-  document.addEventListener('mouseout', (ev) => {
-    const source = ev.target.closest?.('.child, .comment-entry');
-    if (!source || (ev.relatedTarget && source.contains(ev.relatedTarget))) return;
-    scheduleClearMentionContexts();
-  });
-
-  function applyUserFilter(user) {
-    const key = norm(user);
-    if (!key || !list) return;
-    document.body.dataset.onlyUser = key;
-    let visibleCount = 0;
-    list.querySelectorAll('.comment-entry').forEach((card) => {
-      const isAuthor = norm(card.dataset.authorName) === key;
-      const speakers = new Set([norm(card.dataset.authorName)]);
-      card.querySelectorAll('.child').forEach((child) => speakers.add(norm(child.dataset.authorName)));
-      const matched = speakers.has(key);
-      card.classList.toggle('is-filter-hidden', !matched);
-      card.classList.toggle('is-filter-match', matched);
-      card.classList.toggle('is-filter-author', isAuthor);
-      if (matched) {
-        visibleCount += 1;
-        card.querySelector('.children.collapsible')?.classList.remove('is-collapsed');
-      }
-      card.querySelectorAll('.child').forEach((child) => child.classList.toggle('is-filter-speech', norm(child.dataset.authorName) === key));
-    });
-    updateCollapsedButtons();
-    if (filterText) filterText.textContent = '只看：' + user + '（包含该用户发言的楼层 ' + visibleCount + ' 个）';
-    filterBar?.classList.add('is-active');
-    window.scrollTo({ top: document.querySelector('.comments-title-card')?.offsetTop || 0, behavior: 'smooth' });
-  }
-  function clearUserFilter() {
-    delete document.body.dataset.onlyUser;
-    document.querySelectorAll('.is-filter-hidden,.is-filter-match,.is-filter-speech,.is-filter-author').forEach((el) => {
-      el.classList.remove('is-filter-hidden','is-filter-match','is-filter-speech','is-filter-author');
-    });
-    filterBar?.classList.remove('is-active');
-  }
-  clearFilterBtn?.addEventListener('click', clearUserFilter);
-
-  /* ── 阅读者本地水贴过滤 ── */
-  const WATER_DEFAULTS = Object.freeze({
-    schemaVersion: 1,
-    exactRules: ['m', 'mark', 'zzxq'],
-    regexRules: [],
-    ignoreCase: true,
-    ignorePunctuation: true,
-    autoApply: false
-  });
-  const waterModal = document.getElementById('xs-water-modal');
-  const waterExact = document.getElementById('xs-water-exact-rules');
-  const waterRegex = document.getElementById('xs-water-regex-rules');
-  const waterIgnoreCase = document.getElementById('xs-water-ignore-case');
-  const waterIgnorePunctuation = document.getElementById('xs-water-ignore-punctuation');
-  const waterAutoApply = document.getElementById('xs-water-auto-apply');
-  const waterMessage = document.getElementById('xs-water-message');
-  const waterFile = document.getElementById('xs-water-file');
-  let waterConfig = normalizeWaterConfig(WATER_DEFAULTS);
-  let waterFilterActive = false;
-  let waterHiddenCount = 0;
-  let waterConfigSource = '当前文件默认配置';
-
-  function normalizeWaterConfig(value) {
-    const source = value && typeof value === 'object' ? value : {};
-    const clean = function(rules, fallback, limit) {
-      const listValue = Array.isArray(rules) ? rules : fallback;
-      return Array.from(new Set(listValue.map(function(rule) { return String(rule || '').trim(); }).filter(Boolean))).slice(0, limit);
-    };
-    return {
-      schemaVersion: 1,
-      exactRules: clean(source.exactRules, WATER_DEFAULTS.exactRules, 500),
-      regexRules: clean(source.regexRules, [], 100),
-      ignoreCase: source.ignoreCase !== false,
-      ignorePunctuation: source.ignorePunctuation !== false,
-      autoApply: source.autoApply === true
-    };
-  }
-
-  function normalizeWaterText(value, config) {
-    let result = String(value || '').trim();
-    if (config.ignoreCase) result = result.toLocaleLowerCase();
-    if (config.ignorePunctuation) result = result.replace(/[\\s\\u3000.,，。!！?？:：;；~～_\\-—+*#@（）()\\[\\]【】{}<>《》'"“”‘’\\x60]+/g, '');
-    return result;
-  }
-
-  function isWaterText(value, config) {
-    const raw = String(value || '').trim();
-    const normalized = normalizeWaterText(raw, config);
-    if (!normalized) return false;
-    const exactMatched = config.exactRules.some(function(rule) {
-      return normalizeWaterText(rule, config) === normalized;
-    });
-    if (exactMatched) return true;
-    return config.regexRules.some(function(rule) {
-      try { return new RegExp(rule, config.ignoreCase ? 'i' : '').test(raw); }
-      catch (_) { return false; }
-    });
-  }
-
-  function directMessageText(scope) {
-    if (!scope) return '';
-    const content = scope.matches('.comment-entry')
-      ? scope.querySelector(':scope > .entry-main > .content')
-      : scope.querySelector(':scope > .content');
-    return content ? content.textContent : '';
-  }
-
-  function clearWaterClasses() {
-    document.querySelectorAll('.is-water-hidden,.is-water-parent').forEach(function(element) {
-      element.classList.remove('is-water-hidden', 'is-water-parent');
-    });
-    waterHiddenCount = 0;
-  }
-
-  function updateWaterUi() {
-    if (waterFilterBtn) waterFilterBtn.textContent = waterFilterActive ? '显示水贴 (' + waterHiddenCount + ')' : '过滤水贴';
-    if (waterStatus) {
-      waterStatus.textContent = waterFilterActive
-        ? '已按' + waterConfigSource + '隐藏 ' + waterHiddenCount + ' 条水贴。过滤只改变显示，不删除导出内容。'
-        : '';
-      waterStatus.classList.toggle('is-active', waterFilterActive);
-    }
-    updateCollapsedButtons();
-  }
-
-  function applyWaterFilter() {
-    clearWaterClasses();
-    let hidden = 0;
-    document.querySelectorAll('.comment-entry').forEach(function(card) {
-      const children = Array.from(card.querySelectorAll('.child'));
-      let visibleChildren = 0;
-      children.forEach(function(child) {
-        if (isWaterText(directMessageText(child), waterConfig)) {
-          child.classList.add('is-water-hidden');
-          hidden += 1;
-        } else {
-          visibleChildren += 1;
-        }
-      });
-      if (isWaterText(directMessageText(card), waterConfig)) {
-        if (visibleChildren > 0) card.classList.add('is-water-parent');
-        else card.classList.add('is-water-hidden');
-        hidden += 1;
-      }
-    });
-    waterFilterActive = true;
-    waterHiddenCount = hidden;
-    updateWaterUi();
-  }
-
-  function disableWaterFilter() {
-    clearWaterClasses();
-    waterFilterActive = false;
-    updateWaterUi();
-  }
-
-  function fillWaterForm(config) {
-    waterExact.value = config.exactRules.join('\\n');
-    waterRegex.value = config.regexRules.join('\\n');
-    waterIgnoreCase.checked = config.ignoreCase;
-    waterIgnorePunctuation.checked = config.ignorePunctuation;
-    waterAutoApply.checked = config.autoApply;
-    waterMessage.textContent = '配置来源：' + waterConfigSource;
-  }
-
-  function configFromWaterForm() {
-    const exactRules = waterExact.value.split(/\\r?\\n/).map(function(value) { return value.trim(); }).filter(Boolean);
-    const regexRules = waterRegex.value.split(/\\r?\\n/).map(function(value) { return value.trim(); }).filter(Boolean);
-    for (const rule of regexRules) {
-      try { new RegExp(rule, waterIgnoreCase.checked ? 'i' : ''); }
-      catch (error) { throw new Error('正则规则无效：' + rule + '（' + error.message + '）'); }
-    }
-    return normalizeWaterConfig({
-      exactRules: exactRules,
-      regexRules: regexRules,
-      ignoreCase: waterIgnoreCase.checked,
-      ignorePunctuation: waterIgnorePunctuation.checked,
-      autoApply: waterAutoApply.checked
-    });
-  }
-
-  function openWaterModal() {
-    fillWaterForm(waterConfig);
-    waterModal.classList.add('is-open');
-    waterModal.setAttribute('aria-hidden', 'false');
-    setTimeout(function() { waterExact.focus(); }, 0);
-  }
-
-  function closeWaterModal() {
-    waterModal.classList.remove('is-open');
-    waterModal.setAttribute('aria-hidden', 'true');
-  }
-
-  function bridgeCarrier() {
-    let carrier = document.getElementById('xs-water-filter-extension-bridge');
-    if (!carrier) {
-      carrier = document.createElement('script');
-      carrier.id = 'xs-water-filter-extension-bridge';
-      carrier.type = 'application/json';
-      document.head.appendChild(carrier);
-    }
-    return carrier;
-  }
-
-  function loadWaterFallback() {
-    try {
-      const saved = JSON.parse(localStorage.getItem('xinsheng-water-filter') || 'null');
-      if (saved) {
-        waterConfig = normalizeWaterConfig(saved);
-        waterConfigSource = '当前浏览器的文件页配置';
-      }
-    } catch (_) {}
-    if (waterConfig.autoApply) applyWaterFilter();
-  }
-
-  let extensionConfigReceived = false;
-  document.addEventListener('xs-water-filter-config', function() {
-    const carrier = bridgeCarrier();
-    try {
-      waterConfig = normalizeWaterConfig(JSON.parse(carrier.textContent || '{}'));
-      waterConfigSource = '阅读者插件本地配置';
-      extensionConfigReceived = true;
-      if (waterFilterActive || waterConfig.autoApply) applyWaterFilter();
-      else updateWaterUi();
-    } catch (_) {}
-  });
-  document.dispatchEvent(new CustomEvent('xs-water-filter-load-request'));
-  setTimeout(function() { if (!extensionConfigReceived) loadWaterFallback(); }, 350);
-
-  waterFilterBtn?.addEventListener('click', function() {
-    if (waterFilterActive) disableWaterFilter();
-    else applyWaterFilter();
-  });
-  waterSettingsBtn?.addEventListener('click', openWaterModal);
-  document.getElementById('xs-water-cancel')?.addEventListener('click', closeWaterModal);
-  waterModal?.addEventListener('click', function(event) { if (event.target === waterModal) closeWaterModal(); });
-  document.getElementById('xs-water-reset')?.addEventListener('click', function() {
-    waterConfigSource = '出厂默认配置';
-    fillWaterForm(normalizeWaterConfig(WATER_DEFAULTS));
-  });
-  document.getElementById('xs-water-save')?.addEventListener('click', function() {
-    try {
-      waterConfig = configFromWaterForm();
-      const carrier = bridgeCarrier();
-      carrier.textContent = JSON.stringify(waterConfig);
-      document.dispatchEvent(new CustomEvent('xs-water-filter-save-request'));
-      try { localStorage.setItem('xinsheng-water-filter', JSON.stringify(waterConfig)); } catch (_) {}
-      waterConfigSource = extensionConfigReceived ? '阅读者插件本地配置' : '当前浏览器的文件页配置';
-      applyWaterFilter();
-      waterMessage.textContent = extensionConfigReceived ? '已保存并同步到阅读者本地配置。' : '已保存到当前文件页环境；建议导出 JSON 备份，或安装插件并开启文件网址访问。';
-      setTimeout(closeWaterModal, 650);
-    } catch (error) {
-      waterMessage.textContent = error.message || String(error);
-    }
-  });
-  document.addEventListener('xs-water-filter-save-result', function() {
-    const carrier = bridgeCarrier();
-    waterMessage.textContent = carrier.dataset.result === 'ok' ? '已保存并同步到阅读者本地配置。' : '插件配置保存失败，请导出 JSON 备份。';
-  });
-  document.getElementById('xs-water-export')?.addEventListener('click', function() {
-    try { waterConfig = configFromWaterForm(); } catch (error) { return void (waterMessage.textContent = error.message || String(error)); }
-    const blob = new Blob([JSON.stringify(waterConfig, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'xinsheng-water-filter.json';
-    anchor.click();
-    setTimeout(function() { URL.revokeObjectURL(url); }, 30000);
-  });
-  document.getElementById('xs-water-import')?.addEventListener('click', function() { waterFile.click(); });
-  waterFile?.addEventListener('change', async function() {
-    const file = waterFile.files && waterFile.files[0];
-    if (!file) return;
-    try {
-      const imported = normalizeWaterConfig(JSON.parse(await file.text()));
-      waterConfigSource = '导入的 JSON 配置';
-      fillWaterForm(imported);
-      waterMessage.textContent = 'JSON 已载入，点击“保存并应用”后生效。';
-    } catch (error) {
-      waterMessage.textContent = '配置文件无效：' + (error.message || error);
-    } finally {
-      waterFile.value = '';
-    }
-  });
-
-  /* ── 编码自动检测与解码 ── */
-  (function initEncodingDetector() {
-    const B64_RE = /[A-Za-z0-9+/]{8,}={0,2}/g;
-
-    function tryDecodeBase64(str) {
-      // bilibili 域名会被误识别为 Base64（可解出 n)bn)b），直接跳过。
-      if (/bilibili/i.test(str)) return null;
-      try {
-        const bin = atob(str);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        // 必须包含可读字符，且无大量控制字符
-        const printable = text.replace(/[\\x00-\\x08\\x0e-\\x1f\\x7f]/g, '');
-        if (printable.length < text.length * 0.8) return null;
-        if (text.length < 2) return null;
-        // 过滤纯 ASCII 无意义序列（如全大写变量名）
-        if (/^[A-Za-z0-9_.\\- ]+$/.test(text) && !/[\\u4e00-\\u9fff]/.test(text) && text.length < 6) return null;
-        return text;
-      } catch (_) { return null; }
-    }
-
-    function processTextNode(node) {
-      const text = node.textContent;
-      if (!text) return;
-      B64_RE.lastIndex = 0;
-      const parts = [];
-      let lastIdx = 0;
-      let match;
-      while ((match = B64_RE.exec(text)) !== null) {
-        const raw = match[0];
-        const decoded = tryDecodeBase64(raw);
-        if (!decoded) continue;
-        if (match.index > lastIdx) parts.push(document.createTextNode(text.slice(lastIdx, match.index)));
-        const wrapper = document.createElement('span');
-        wrapper.className = 'xs-encoded';
-        wrapper.textContent = raw;
-        wrapper.dataset.decoded = decoded;
-        wrapper.dataset.raw = raw;
-        wrapper.title = '检测到可能的 Base64 编码';
-        const btn = document.createElement('button');
-        btn.className = 'xs-decode-btn';
-        btn.type = 'button';
-        btn.textContent = '🔓 解码';
-        btn.addEventListener('click', function() {
-          var isDecoded = wrapper.classList.toggle('is-decoded');
-          if (isDecoded) {
-            wrapper.textContent = wrapper.dataset.decoded;
-            wrapper.classList.remove('xs-encoded');
-            wrapper.classList.add('xs-decoded-result');
-            btn.textContent = '🔒 原文';
-          } else {
-            wrapper.textContent = wrapper.dataset.raw;
-            wrapper.classList.remove('xs-decoded-result');
-            wrapper.classList.add('xs-encoded');
-            btn.textContent = '🔓 解码';
-          }
-        });
-        parts.push(wrapper);
-        parts.push(btn);
-        lastIdx = match.index + raw.length;
-      }
-      if (!parts.length) return;
-      if (lastIdx < text.length) parts.push(document.createTextNode(text.slice(lastIdx)));
-      const frag = document.createDocumentFragment();
-      parts.forEach(function(p) { frag.appendChild(p); });
-      node.replaceWith(frag);
-    }
-
-    function walkTextNodes(root) {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-      const nodes = [];
-      while (walker.nextNode()) nodes.push(walker.currentNode);
-      nodes.forEach(processTextNode);
-    }
-
-    // 扫描正文和评论
-    document.querySelectorAll('.content, .children-summary').forEach(walkTextNodes);
-    var decoded = document.querySelectorAll('.xs-encoded').length;
-    if (decoded) console.log('[xs] 检测到 ' + decoded + ' 处可能的 Base64 编码');
-  })();
-
-
-})();
-</script>
-</body>
-</html>`;
-  }
-
-  function renderAuthorLink(name, url, className = "author", isOfficial = false) {
-    const safeName = escapeHtml(name || "");
-    const official = isOfficial ? renderOfficialIcon() : "";
-    if (!safeName) return `<span class="${className}">匿名用户</span>${official}`;
-    const nameHtml = url
-      ? `<a class="${className}" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener">${safeName}</a>`
-      : `<span class="${className}">${safeName}</span>`;
-    return `${nameHtml}${official}`;
-  }
-
-
-  function renderChildSummary(comment) {
-    const children = comment?.childComments || [];
-    if (!children.length) return "";
-    const authors = new Set(children.map((c) => normalizeText(c.author)).filter(Boolean));
-    const maxLike = children.reduce((m, c) => Math.max(m, parseCountNumber(c?.likeCount)), 0);
-    const text = `共 ${children.length} 条回帖 · ${authors.size || 1} 人参与 · 最高赞 ${maxLike}`;
-    return `<div class="children-summary">${escapeHtml(text)}</div>`;
-  }
-
-  function getRenderableMessageTime(message) {
-    const raw = Number(message?.sortTime);
-    if (Number.isFinite(raw) && raw > 0) return raw;
-    const parsed = parseCommentTimeMs(message?.time);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  }
-
-  function renderComment(comment, index = 0, options = DEFAULT_EXPORT_OPTIONS, messageOrderState = { value: 0 }) {
-    const compactMode = isCompactExport(options);
-    const messageOrder = messageOrderState.value++;
-    const messageTime = getRenderableMessageTime(comment);
-    const badges = compactMode
-      ? ""
-      : [comment.isPinned ? ["置顶", "pin"] : null, comment.isAuthor ? ["楼主", "author"] : null, comment.isRealName ? ["实名", "real"] : null]
-          .filter(Boolean)
-          .map(([b, type]) => renderBadge(b, `badge-${type}`))
-          .join("");
-    const childCount = comment.childComments?.length || 0;
-    const childSummary = renderChildSummary(comment);
-    const childHtml = childCount
-      ? `${childSummary}<div class="children ${childCount > 10 ? "collapsible is-collapsed" : ""}" data-child-count="${childCount}">${comment.childComments.map((child, childIndex) => renderChildComment(child, childIndex, options, messageOrderState)).join("\n")}${childCount > 10 ? `<div class="child-toggle-wrap"><button type="button" class="child-toggle-btn">展开全部 ${childCount} 条回帖</button></div>` : ""}</div>`
-      : "";
-
-    const floorNum = getFloorNumber(comment.floor);
-    const likeTotal = getCommentLikeTotal(comment);
-    const replyTotal = Math.max(parseCountNumber(comment.replyCount), childCount);
-    const authorName = comment.author || "";
-    const authorNode = compactMode
-      ? `<span class="author">${escapeHtml(authorName || "匿名用户")}</span>`
-      : renderAuthorLink(authorName, comment.userUrl, "author", comment.isOfficial);
-    const authorTools = compactMode
-      ? `<span class="author-tools">${authorNode}</span>`
-      : `<span class="author-tools">${authorNode}<button type="button" class="only-user-btn" data-user="${escapeHtml(authorName)}" title="只看该用户">只看TA</button></span>`;
-
-    return `<section class="entry-card comment-entry" data-comment-id="${escapeHtml(comment.id || "")}" data-author-name="${escapeHtml(authorName)}" data-author-mask-id="${escapeHtml(comment.maskId || extractMaskIdFromUrl(comment.userUrl || ""))}" data-pinned="${comment.isPinned ? "1" : "0"}" data-floor="${Number.isFinite(floorNum) ? floorNum : ""}" data-like-total="${likeTotal}" data-reply-total="${replyTotal}" data-original-index="${index}" data-message-order="${messageOrder}" data-message-time="${messageTime}" data-message-time-text="${escapeHtml(comment.time || "")}">
-  ${renderUserSidebar(comment.authorProfile, comment.author, options)}
-  <main class="entry-main">
-    <div class="xs-mention-preview" hidden></div>
-    <div class="comment-head">
-      <span class="floor">${escapeHtml(comment.floor || "")}</span>
-      ${authorTools}
-      ${badges}
-      ${comment.time ? `<span class="meta-item">${ICON.time}<span>${escapeHtml(comment.time)}</span></span>` : ""}
-      <span class="meta-item">${ICON.like}<span>${escapeHtml(comment.likeCount || "0")}</span></span>
-      <span class="meta-item">${ICON.reply}<span>${escapeHtml(comment.replyCount || "0")}</span></span>
-    </div>
-    <div class="content">${comment.contentHtml || ""}</div>
-    ${renderAttachmentReferences(comment.attachments, comment.contentHtml)}
-    ${childHtml}
-  </main>
-</section>`;
-  }
-
-  function renderChildComment(child, childIndex = 0, options = DEFAULT_EXPORT_OPTIONS, messageOrderState = { value: 0 }) {
-    const compactMode = isCompactExport(options);
-    const messageOrder = messageOrderState.value++;
-    const messageTime = getRenderableMessageTime(child);
-    const badges = compactMode
-      ? ""
-      : [child.isAuthor ? ["楼主", "author"] : null, child.isRealName ? ["实名", "real"] : null]
-          .filter(Boolean)
-          .map(([b, type]) => renderBadge(b, `badge-${type}`))
-          .join("");
-    const authorName = child.author || "";
-    const authorNode = compactMode
-      ? `<span class="author">${escapeHtml(authorName || "匿名用户")}</span>`
-      : renderAuthorLink(authorName, child.userUrl, "author", child.isOfficial);
-    const authorTools = compactMode
-      ? `<span class="author-tools">${authorNode}</span>`
-      : `<span class="author-tools">${authorNode}<button type="button" class="only-user-btn" data-user="${escapeHtml(authorName)}" title="只看该用户">只看TA</button></span>`;
-
-    return `<div class="child" data-author-name="${escapeHtml(authorName)}" data-author-mask-id="${escapeHtml(child.maskId || extractMaskIdFromUrl(child.userUrl || ""))}" data-child-index="${childIndex}" data-message-order="${messageOrder}" data-message-time="${messageTime}" data-message-time-text="${escapeHtml(child.time || "")}">
-  <div class="xs-mention-preview" hidden></div>
-  <div class="comment-head">
-    ${authorTools}
-    ${badges}
-    ${child.time ? `<span class="meta-item">${ICON.time}<span>${escapeHtml(child.time)}</span></span>` : ""}
-    <span class="meta-item">${ICON.like}<span>${escapeHtml(child.likeCount || "0")}</span></span>
-  </div>
-  <div class="content">${child.contentHtml || ""}</div>
-  ${renderAttachmentReferences(child.attachments, child.contentHtml)}
-</div>`;
-  }
-
-  function parseDataUrl(dataUrl) {
-    const match = String(dataUrl || "").match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/i);
-    if (!match) return null;
-    const mime = String(match[1] || "application/octet-stream").toLowerCase();
-    try {
-      if (match[2]) {
-        const binary = atob(match[3]);
-        const bytes = new Uint8Array(binary.length);
-        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-        return { mime, bytes };
-      }
-      return { mime, bytes: new TextEncoder().encode(decodeURIComponent(match[3])) };
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function extensionForMime(mime) {
-    const map = {
-      "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp",
-      "image/svg+xml": "svg", "image/avif": "avif", "image/bmp": "bmp",
-      "video/mp4": "mp4", "video/webm": "webm", "video/ogg": "ogv",
-      "video/quicktime": "mov", "video/x-m4v": "m4v",
-    };
-    return map[String(mime || "").split(";")[0].toLowerCase()] || "bin";
-  }
-
-  function createMarkdownMediaRegistry() {
-    return { files: {}, byDataUrl: new Map(), counters: { images: 0, emojis: 0, "video-covers": 0, videos: 0 } };
-  }
-
-  function addMarkdownMedia(registry, dataUrl, category) {
-    if (!String(dataUrl || "").startsWith("data:")) return "";
-    if (registry.byDataUrl.has(dataUrl)) return registry.byDataUrl.get(dataUrl);
-    const parsed = parseDataUrl(dataUrl);
-    if (!parsed) return "";
-    const safeCategory = Object.prototype.hasOwnProperty.call(registry.counters, category) ? category : "images";
-    const index = ++registry.counters[safeCategory];
-    const path = `media/${safeCategory}/${String(index).padStart(3, "0")}.${extensionForMime(parsed.mime)}`;
-    registry.files[path] = parsed.bytes;
-    registry.byDataUrl.set(dataUrl, path);
-    return path;
   }
 
   function createTurndownService() {
@@ -7234,314 +3986,20 @@
     return service;
   }
 
-  function offlineHtmlToMarkdown(html, registry) {
-    if (!html) return "";
-    const box = document.createElement("div");
-    box.innerHTML = html;
-    box.querySelectorAll("script, style, iframe, object, embed").forEach((element) => element.remove());
-    box.querySelectorAll(".xs-attachment-reference, .attach-preview-container").forEach((element) => element.remove());
-
-    for (const card of Array.from(box.querySelectorAll(".xs-exported-video"))) {
-      const title = normalizeText(card.querySelector(".xs-video-title")?.textContent) || "视频";
-      const intro = normalizeText(card.querySelector(".xs-video-intro")?.textContent);
-      const warning = normalizeText(card.querySelector(".xs-video-warning")?.textContent);
-      const video = card.querySelector("video");
-      const poster = video?.getAttribute("poster") || card.querySelector(".xs-video-poster img")?.getAttribute("src") || "";
-      const source = video?.getAttribute("src") || "";
-      const posterPath = addMarkdownMedia(registry, poster, "video-covers");
-      const videoPath = addMarkdownMedia(registry, source, "videos");
-      const replacement = document.createElement("div");
-      const titleNode = document.createElement("p");
-      const strong = document.createElement("strong");
-      strong.textContent = title;
-      titleNode.appendChild(strong);
-      replacement.appendChild(titleNode);
-      if (posterPath) {
-        const image = document.createElement("img");
-        image.src = `./${posterPath}`;
-        image.alt = `${title}封面`;
-        if (videoPath) {
-          const anchor = document.createElement("a");
-          anchor.href = `./${videoPath}`;
-          anchor.appendChild(image);
-          replacement.appendChild(anchor);
-        } else {
-          replacement.appendChild(image);
-        }
-      } else if (videoPath) {
-        const anchor = document.createElement("a");
-        anchor.href = `./${videoPath}`;
-        anchor.textContent = `播放离线视频：${title}`;
-        replacement.appendChild(anchor);
-      } else {
-        const missing = document.createElement("p");
-        missing.textContent = "[视频未能离线保存]";
-        replacement.appendChild(missing);
-      }
-      if (intro) {
-        const paragraph = document.createElement("p");
-        paragraph.textContent = intro;
-        replacement.appendChild(paragraph);
-      }
-      if (warning) {
-        const paragraph = document.createElement("p");
-        paragraph.textContent = warning;
-        replacement.appendChild(paragraph);
-      }
-      card.replaceWith(replacement);
-    }
-
-    for (const image of Array.from(box.querySelectorAll("img"))) {
-      const src = image.getAttribute("src") || "";
-      const isEmoji = image.matches('[data-class="editor-emoji-insert"], [data-emoji-type]') || Boolean(image.closest(".custom-emoji-wraper"));
-      const path = addMarkdownMedia(registry, src, isEmoji ? "emojis" : "images");
-      if (path) {
-        image.setAttribute("src", `./${path}`);
-        image.removeAttribute("srcset");
-        image.removeAttribute("data-original-src");
-      } else {
-        const note = document.createTextNode(`[${image.getAttribute("alt") || "图片"}未能离线保存]`);
-        image.replaceWith(note);
-      }
-    }
-
-    box.querySelectorAll("source, video, audio").forEach((element) => element.remove());
-    const markdown = createTurndownService().turndown(box.innerHTML);
-    return markdown.replace(/\n{4,}/g, "\n\n\n").trim();
-  }
-
-  function escapeMarkdownInline(value) {
-    return String(value ?? "").replace(/([\\`*_{}\[\]()#+.!|>~-])/g, "\\$1").replace(/\r?\n/g, " ").trim();
-  }
-
-  function markdownMeta(label, value) {
-    if (value === "" || value == null) return "";
-    return `> **${label}：** ${escapeMarkdownInline(value)}`;
-  }
-
-  function markdownAttachments(attachments) {
-    const items = mergeAttachmentLists(attachments || []);
-    if (!items.length) return "";
-    return ["**附件：**", ...items.map((item) => `- ${escapeMarkdownInline(item.filename)}（另见同名“附件”压缩包）`)].join("\n");
-  }
-
-  function markdownStructuredFields(structuredFields) {
-    if (!structuredFields) return "";
-    const lines = [];
-    if (structuredFields.typeLabel) lines.push(`- **类型：** ${escapeMarkdownInline(structuredFields.typeLabel)}`);
-    if (structuredFields.deadline) lines.push(`- **截止时间：** ${escapeMarkdownInline(structuredFields.deadline)}`);
-    for (const field of structuredFields.fields || []) {
-      if (isExcludedStructuredFieldLabel(field?.label)) continue;
-      lines.push(`- **${escapeMarkdownInline(field.label || "信息")}：** ${escapeMarkdownInline(field.value)}`);
-    }
-    return lines.join("\n");
-  }
-
-  function markdownActivity(activity) {
-    if (!activity) return "";
-    const parts = [];
-    if (activity.status) parts.push(`状态：${escapeMarkdownInline(activity.status)}`);
-    if (activity.deadline) parts.push(`${escapeMarkdownInline(activity.deadlineLabel || "报名结束时间")}：${escapeMarkdownInline(activity.deadline)}`);
-    if (activity.enrolledNumber != null || activity.limitNumber != null) {
-      parts.push(`活动名额：${activity.enrolledNumber ?? "—"}/${activity.limitNumber ?? "—"}`);
-    }
-    return parts.length ? `**活动报名：** ${parts.join("；")}` : "";
-  }
-
-  function markdownVote(vote) {
-    if (!vote?.items?.length) return "";
-    const lines = ["## 投票"];
-    for (const item of vote.items) {
-      lines.push(`### ${escapeMarkdownInline(item.title || `题目 ${item.index || ""}`)}`);
-      for (const option of item.options || []) {
-        const checked = option.checked ? "x" : " ";
-        const result = option.count || option.percent || "";
-        lines.push(`- [${checked}] ${escapeMarkdownInline(option.text)}${result ? ` — ${escapeMarkdownInline(result)}` : ""}`);
-      }
-    }
-    return lines.join("\n");
-  }
-
-  function buildOfflineMarkdownZip(data, baseName) {
-    if (typeof fflate === "undefined" || typeof fflate.zipSync !== "function") throw new Error("离线压缩组件未加载");
-    const registry = createMarkdownMediaRegistry();
-    const post = data.post || {};
-    const lines = [`# ${escapeMarkdownInline(post.title || "心声帖子导出")}`, ""];
-    const meta = [
-      markdownMeta("作者", post.author),
-      markdownMeta("发布时间", post.publishTime),
-      post.url ? `> **原文链接：** <${String(post.url).replace(/>/g, "%3E")}>` : "",
-      markdownMeta("阅读", post.browseCount),
-      markdownMeta("点赞", post.likeCount || post.topicActions?.like),
-      markdownMeta("点踩", post.dislikeCount || post.topicActions?.dislike),
-      markdownMeta("评论", post.commentCount),
-      markdownMeta("导出时间", new Date().toLocaleString()),
-    ].filter(Boolean);
-    lines.push(...meta, "", "## 正文", "");
-    const structured = markdownStructuredFields(post.structuredFields);
-    if (structured) lines.push(structured, "");
-    const postMarkdown = offlineHtmlToMarkdown(post.contentHtml, registry);
-    lines.push(postMarkdown || "（正文为空）", "");
-    const postAttachments = markdownAttachments(post.attachments);
-    if (postAttachments) lines.push(postAttachments, "");
-    const activity = markdownActivity(post.activityRegistration);
-    if (activity) lines.push(activity, "");
-    const vote = markdownVote(post.vote);
-    if (vote) lines.push(vote, "");
-    lines.push("## 回帖", "");
-
-    for (let index = 0; index < (data.comments || []).length; index++) {
-      const comment = data.comments[index];
-      const heading = comment.isPinned
-        ? ["置顶", comment.floor].filter(Boolean).join(" · ")
-        : (comment.floor || `${index + 1}楼`);
-      lines.push(`### ${escapeMarkdownInline(heading)} · ${escapeMarkdownInline(comment.author || "匿名用户")}`, "");
-      const commentMeta = [
-        markdownMeta("时间", comment.time),
-        markdownMeta("点赞", comment.likeCount),
-        markdownMeta("点踩", comment.dislikeCount),
-        markdownMeta("回帖", comment.replyCount),
-      ].filter(Boolean);
-      lines.push(...commentMeta, "", offlineHtmlToMarkdown(comment.contentHtml, registry) || "（内容为空）", "");
-      const commentAttachments = markdownAttachments(comment.attachments);
-      if (commentAttachments) lines.push(commentAttachments, "");
-
-      for (let childIndex = 0; childIndex < (comment.childComments || []).length; childIndex++) {
-        const child = comment.childComments[childIndex];
-        lines.push(`#### 回复 ${childIndex + 1} · ${escapeMarkdownInline(child.author || "匿名用户")}`, "");
-        const childMeta = [
-          markdownMeta("时间", child.time),
-          markdownMeta("点赞", child.likeCount),
-          markdownMeta("点踩", child.dislikeCount),
-        ].filter(Boolean);
-        lines.push(...childMeta, "", offlineHtmlToMarkdown(child.contentHtml, registry) || "（内容为空）", "");
-        const childAttachments = markdownAttachments(child.attachments);
-        if (childAttachments) lines.push(childAttachments, "");
-      }
-      lines.push("---", "");
-    }
-
-    const markdown = `${lines.join("\n").replace(/\n{4,}/g, "\n\n\n").trim()}\n`;
-    const safeBase = sanitizeFileName(baseName || post.title || "心声帖子");
-    const files = { [`${safeBase}.md`]: new TextEncoder().encode(markdown), ...registry.files };
-    const bytes = fflate.zipSync(files, { level: 0 });
-    return { bytes, markdown, mediaCount: Object.keys(registry.files).length };
-  }
-
-  function base64ToUint8Array(base64) {
-    const binary = atob(String(base64 || ""));
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-    return bytes;
-  }
-
-  function sanitizePageOutputFilename(filename) {
-    const cleaned = String(filename || "心声导出文件")
-      .replace(/[\\/:*?"<>|]/g, "_")
-      .replace(/[\u0000-\u001f]/g, "")
-      .replace(/[. ]+$/g, "")
-      .trim() || "心声导出文件";
-    if (cleaned.length <= 180) return cleaned;
-    const dot = cleaned.lastIndexOf(".");
-    const extension = dot > 0 && cleaned.length - dot <= 20 ? cleaned.slice(dot) : "";
-    return `${cleaned.slice(0, 180 - extension.length)}${extension}`;
-  }
-
-  async function resolveUniquePageFilename(directory, filename) {
-    const safe = sanitizePageOutputFilename(filename);
-    const dot = safe.lastIndexOf(".");
-    const stem = dot > 0 ? safe.slice(0, dot) : safe;
-    const extension = dot > 0 ? safe.slice(dot) : "";
-    for (let index = 1; index < 10000; index++) {
-      const candidate = index === 1 ? safe : `${stem} (${index})${extension}`;
-      try {
-        await directory.getFileHandle(candidate);
-      } catch (error) {
-        if (error?.name === "NotFoundError") return candidate;
-        if (error?.name === "TypeMismatchError") continue;
-        throw error;
-      }
-    }
-    throw new Error("同名文件过多，无法生成新文件名");
-  }
-
-  async function saveFileToSelectedDirectory(filename, data) {
-    const status = await getPageDirectoryStatus();
-    if (!status.selected || !status.handle) {
-      throw Object.assign(new Error("尚未在帖子页导出设置中选择固定目录"), { code: "DIRECTORY_NOT_SELECTED" });
-    }
-    if (status.permission !== "granted") {
-      throw Object.assign(new Error(`固定保存目录“${status.name || "已选择目录"}”需要在帖子页导出设置中重新授权`), {
-        code: "DIRECTORY_PERMISSION_REQUIRED",
-      });
-    }
-    const uniqueName = await resolveUniquePageFilename(status.handle, filename);
-    const fileHandle = await status.handle.getFileHandle(uniqueName, { create: true });
-    const writable = await fileHandle.createWritable();
-    try {
-      await writable.write(typeof data === "string" ? data : (data instanceof Uint8Array ? data : new Uint8Array(data)));
-      await writable.close();
-      return { ok: true, filename: fileHandle.name, directoryName: status.name || "" };
-    } catch (error) {
-      try { await writable.abort(); } catch (_) {}
-      throw error;
-    }
-  }
-
-  function downloadBinary(filename, bytes, mime = "application/octet-stream") {
-    const blob = new Blob([bytes], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.style.display = "none";
-    document.documentElement.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
-  }
-
-  async function saveExportFile(filename, data, mime, useSelectedDirectory) {
-    if (useSelectedDirectory) return saveFileToSelectedDirectory(filename, data);
-    if (typeof data === "string") downloadText(filename, data, mime);
-    else downloadBinary(filename, data, mime);
-    return { ok: true, filename };
-  }
-
-  function downloadText(filename, content, mime = "text/html;charset=utf-8") {
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.style.display = "none";
-    document.documentElement.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
-  }
-
   function releaseExportResourceCaches() {
-    // 视频 Data URL 可能达到数百 MB。导出结束后立即释放缓存引用，避免在当前帖子页
-    // 再次导出时叠加占用内存；下载用 Blob URL 会独立保留到自动回收。
-    videoDataUrlCache.clear();
-    videoProbeCache.clear();
+    // 导出结束后释放图片 Data URL 缓存，避免在同一帖子页反复导出时叠加占用内存。
     imageDataUrlCache.clear();
-    activeVideoEmbedStats = null;
   }
 
   async function exportPost() {
-    if (exporting) {
-      alert("正在导出中，请等待当前任务完成。");
-      return;
-    }
-
+    if (exporting) return;
     const readingPosition = captureReadingPosition();
     exporting = true;
-    showProgress("正在导出心声帖子");
-    setFloatingButtonBusy(true);
+    beginExportAnimation();
     let exportSucceeded = false;
     let warningMessage = "";
+    let failureMessage = "";
+    let openSettingsWithError = false;
 
     try {
       if (!MarkdownExport) throw new Error("Markdown 导出组件未加载，请重新加载扩展并刷新帖子页");
@@ -7552,32 +4010,30 @@
         exportOptions.directoryStorageMode = "page";
         await savePageDirectoryFlags(true, pageDirectoryStatus.name || "");
       }
-      const compactMode = isCompactExport(exportOptions);
       if (!pageDirectoryStatus.selected || !pageDirectoryStatus.handle) {
-        throw Object.assign(new Error("尚未选择固定保存目录。请点击右下角齿轮，选择用于存放 md/ 与 pic/ 的根目录后再导出。"), {
+        throw Object.assign(new Error("尚未选择保存目录。请点击浏览器工具栏的扩展图标打开设置页，先选择用于存放导出文件的根目录。"), {
           code: "DIRECTORY_NOT_SELECTED",
         });
       }
       if (pageDirectoryStatus.permission !== "granted") {
         const directoryLabel = pageDirectoryStatus.name || exportOptions.selectedDirectoryName || "已选择目录";
-        throw Object.assign(new Error(`固定保存目录“${directoryLabel}”需要重新授权，请点击右下角齿轮，在帖子页导出设置中完成授权。为避免写错位置，本次不会回退到浏览器默认下载目录。`), {
+        throw Object.assign(new Error(`保存目录“${directoryLabel}”需要重新授权。请点击浏览器工具栏的扩展图标打开设置页完成授权；本次不会回退到浏览器默认下载目录。`), {
           code: "DIRECTORY_PERMISSION_REQUIRED",
         });
       }
-      setStepRunning("parse", compactMode ? "精简模式：通过 API 读取…" : "保存当前阅读位置…", 6);
-      log(`开始解析帖子正文（${compactMode ? "精简模式，仅 API" : "全量模式，API 优先并保留页面补充"}）`);
-      const post = await parsePostMeta(exportOptions);
-      if (!post.title) throw new Error(compactMode
-        ? "API 未返回帖子标题，请确认当前页面是心声帖子详情页且已登录。"
-        : "未找到帖子标题，请确认当前页面是心声帖子详情页且已加载完成。（选择器：.topic-title .title）");
-      setStepDone("parse", post.vote ? `含投票 · ${post.vote.items?.length || 0} 题${compactMode ? " · 精简模式" : ""}` : (compactMode ? "API 完成 · 精简模式" : "完成"));
 
-      setStepRunning("comments", compactMode ? "通过 API 抓取评论/楼中楼…" : "自动切到第 1 页并抓取…", 0);
-      log(`开始获取评论、楼中楼（${compactMode ? "仅 API" : "API 优先，必要时回退页面抓取"}）`);
-      const comments = await collectAllComments(post, exportOptions);
-      setStepDone("comments", `${comments.length} 条一级评论${compactMode ? " · 精简模式" : ""}`);
+      setStepRunning("parse", "读取帖子…", 6);
+      log("开始解析帖子：API 优先，页面仅补充 API 未提供的信息");
+      const post = await parsePostMeta();
+      if (!post.title) throw new Error("未找到帖子标题，请确认当前页面是心声帖子详情页且已加载完成。");
+      setStepDone("parse", post.vote ? `含投票 · ${post.vote.items?.length || 0} 题` : "完成");
 
-      const data = await embedAllImages({ post, comments }, exportOptions);
+      setStepRunning("comments", "获取评论与楼中楼…", 0);
+      log("开始获取评论、楼中楼");
+      const comments = await collectAllComments(post);
+      setStepDone("comments", `${comments.length} 条一级评论`);
+
+      const data = await embedAllImages({ post, comments });
 
       // 文件名模板
       const now = new Date();
@@ -7596,25 +4052,27 @@
       };
       const pattern = exportOptions.filenamePattern || "$title";
       const baseName = sanitizeFileName(pattern.replace(/\$(uuid|title|date|time|author)/g, (_, key) => fnVars[key] || ""));
-      setStepRunning("generate", "准备 md/ 目录…", 10);
-      // 保存目录是唯一的写入位置：根目录/md/<帖子>.md，大图位于
-      // 根目录/pic/<时间戳_随机ID>/<序号>.<扩展名>。目录句柄沿用原插件
-      // 在帖子页 IndexedDB 中的保存方式，不经过浏览器默认下载目录。
-      const target = await MarkdownExport.prepareMarkdownExportTarget(pageDirectoryStatus.handle, { baseName });
+      const directoryNames = exportOptions.directoryNames;
+
+      setStepRunning("generate", "准备保存目录…", 10);
+      // 导出位置只有用户选定的根目录：Markdown 写入自定义的 md 目录，普通图片写入
+      // 自定义 pic 目录下的帖子子目录，表情写入自定义 emoji 目录并跨帖子复用。
+      const target = await MarkdownExport.prepareMarkdownExportTarget(pageDirectoryStatus.handle, { baseName, directoryNames });
       setStepProgress("generate", "正在生成 Markdown 与图片…", 28);
       const built = MarkdownExport.buildMarkdown(data, {
         baseName,
         postFolderName: target.postFolderName,
+        directoryNames,
         document,
         createTurndownService,
         mergeAttachments: (list) => mergeAttachmentLists(list || []),
       });
       const pendingWrites = [];
-      if (built.stats.savedFiles > 0) pendingWrites.push(`${built.stats.savedFiles} 张大图`);
-      if (built.stats.emojiFiles > 0) pendingWrites.push(`${built.stats.emojiFiles} 个表情（emoji/）`);
+      if (built.stats.savedFiles > 0) pendingWrites.push(`${built.stats.savedFiles} 张图片`);
+      if (built.stats.emojiFiles > 0) pendingWrites.push(`${built.stats.emojiFiles} 个表情`);
       setStepProgress("generate", pendingWrites.length > 0
         ? `正在写入 Markdown 与 ${pendingWrites.join("、")}…`
-        : "正在写入 Markdown（没有大图或表情，不创建 pic/、emoji/）…", 58);
+        : "正在写入 Markdown…", 58);
       const writeResult = await MarkdownExport.writeMarkdownExport(target, {
         markdown: built.markdown,
         mediaFiles: built.mediaFiles,
@@ -7622,84 +4080,211 @@
       });
       setStepProgress("generate", `已保存 ${writeResult.mdPath}`, 100);
       if (built.stats.failed > 0) {
-        warningMessage += `有 ${built.stats.failed} 张图片或封面未能抓取，Markdown 中已标注“未能离线保存”。\n`;
+        warningMessage += `导出完成，但有 ${built.stats.failed} 张图片或封面未能获取，Markdown 中已标注“未能离线保存”。`;
       }
       const picSummary = built.stats.savedFiles > 0
-        ? `保存 ${built.stats.savedFiles} 张大图至 ${writeResult.picPath}`
-        : "没有大图（未创建 pic/ 帖子子目录）";
+        ? `保存 ${built.stats.savedFiles} 张图片至 ${writeResult.picPath}`
+        : "没有普通图片（未创建图片目录或帖子子目录）";
       const emojiSummary = built.stats.emojiOccurrences > 0
-        ? `${built.stats.emojiOccurrences} 处表情 → emoji/（本次新增 ${writeResult.newEmojiFiles.length} 个，复用 ${built.stats.emojiFiles - writeResult.newEmojiFiles.length} 个）`
+        ? `${built.stats.emojiOccurrences} 处表情 → ${writeResult.emojiPath}/（本次新增 ${writeResult.newEmojiFiles.length} 个，复用 ${built.stats.emojiFiles - writeResult.newEmojiFiles.length} 个）`
         : "无表情";
-      log(`Markdown 已导出：${writeResult.mdPath} · 内嵌 ${built.stats.inline} 张普通小图 · ${emojiSummary} · ${picSummary} · 一级评论 ${comments.length} 条`);
-      const doneParts = [`md/${writeResult.mdFilename}`];
-      if (built.stats.inline > 0) doneParts.push(`内嵌 ${built.stats.inline} 张`);
-      if (built.stats.savedFiles > 0) doneParts.push(`大图 ${built.stats.savedFiles} 张`);
-      if (built.stats.emojiOccurrences > 0) doneParts.push(`表情 ${built.stats.emojiOccurrences} 处`);
-      setStepDone("generate", doneParts.join(" · "));
+      log(`Markdown 已导出：${writeResult.mdPath} · ${emojiSummary} · ${picSummary} · 一级评论 ${comments.length} 条`);
+      setStepDone("generate", writeResult.mdPath);
       exportSucceeded = true;
     } catch (err) {
       console.error(`[${EXT_ID}] export failed`, err, err?.stack || "");
-      for (const s of STEP_DEFS) {
-        if (stepState[s.id] === "running") setStepError(s.id, err.message || String(err));
-      }
-      alert(`导出失败：${err.message || err}`);
-      if (["DIRECTORY_NOT_SELECTED", "DIRECTORY_PERMISSION_REQUIRED", "LAYOUT_PATH_BLOCKED"].includes(err?.code)) {
-        hideProgress();
-        void openExportSettingsModal();
-      }
+      failureMessage = err?.message || String(err);
+      openSettingsWithError = ["DIRECTORY_NOT_SELECTED", "DIRECTORY_PERMISSION_REQUIRED", "LAYOUT_PATH_BLOCKED"].includes(err?.code);
     } finally {
       releaseExportResourceCaches();
       try {
-        setStepRunning("restore", "回到导出前楼层…", 30);
+        // 只有补充抓取可能移动过评论区；API 阶段与静态读取阶段不会滚动页面。
         await restoreReadingPosition(readingPosition);
-        setStepDone("restore", readingPosition?.floor ? `已回到 ${readingPosition.floor}` : "已恢复");
       } catch (restoreErr) {
         console.warn(`[${EXT_ID}] restore reading position failed`, restoreErr);
-        setStepError("restore", "请手动回到阅读位置");
       }
-      setFloatingButtonBusy(false);
       exporting = false;
       if (exportSucceeded) {
-        if (warningMessage.trim()) alert(`导出完成，但有以下提示：\n\n${warningMessage.trim()}`);
-        setTimeout(hideProgress, 500);
+        finishExportAnimation("success", warningMessage.trim());
+      } else {
+        finishExportAnimation("error", openSettingsWithError ? "" : `导出失败：${failureMessage}`);
+        if (openSettingsWithError) void openExportSettingsModal(`导出失败：${failureMessage}`, true);
       }
     }
   }
 
-  function setExportSettingsMessage(text = "", isError = false) {
-    const element = document.querySelector(`#${EXT_ID}-settings .xs-export-settings-message`);
+  // ─── 完整设置面板（由浏览器工具栏的扩展图标打开） ──────────────────────────
+  const EXPORTER_VERSION = (() => {
+    try { return chrome.runtime.getManifest().version; } catch (_) { return "3.0.0"; }
+  })();
+  const FILENAME_VARIABLES = ["$title", "$uuid", "$date", "$time", "$author"];
+  let settingsSaveTimer = 0;
+  let settingsMessageTimer = 0;
+  let settingsLastValidNames = { ...DEFAULT_DIRECTORY_NAMES };
+
+  function setExportSettingsMessage(text = "", isError = false, autoHide = true) {
+    const element = document.querySelector(`#${EXT_ID}-settings [data-role="settings-message"]`);
     if (!element) return;
+    if (settingsMessageTimer) window.clearTimeout(settingsMessageTimer);
+    settingsMessageTimer = 0;
     element.textContent = text;
     element.classList.toggle("is-error", Boolean(isError));
+    if (text && autoHide) {
+      settingsMessageTimer = window.setTimeout(() => {
+        const current = document.querySelector(`#${EXT_ID}-settings [data-role="settings-message"]`);
+        if (!current) return;
+        current.textContent = "";
+        current.classList.remove("is-error");
+      }, 2600);
+    }
   }
 
-  function exportOptionsSummary(options) {
-    const mode = options.exportMode === "compact" ? "精简模式" : "全量模式";
-    return `仅导出 Markdown · ${mode} · 表情统一存入 emoji/ 共用；普通小图（≤100 KB）内嵌，大图才写入 pic/；文件名和模式可在插件图标中修改。`;
+  function renderFilenameExample(pattern) {
+    const template = String(pattern || "").trim() || "$title";
+    return template
+      .replace(/\$uuid/g, "1234567890123")
+      .replace(/\$title/g, "帖子标题示例")
+      .replace(/\$date/g, "2026-12-16")
+      .replace(/\$time/g, "1430")
+      .replace(/\$author/g, "张三") || "心声帖子";
   }
 
-  async function refreshExportSettingsModal() {
-    const modal = document.getElementById(`${EXT_ID}-settings`);
+  function renderSettingsPreview(modal, names) {
+    if (!modal) return;
+    const patternInput = modal.querySelector('[data-role="filename-pattern"]');
+    const preview = modal.querySelector('[data-role="filename-preview"]');
+    const tree = modal.querySelector('[data-role="output-tree"]');
+    let example = renderFilenameExample(patternInput?.value || "$title");
+    try {
+      if (MarkdownExport) example = MarkdownExport.sanitizeMarkdownBaseName(example);
+    } catch (_) {}
+    if (preview) preview.textContent = `预览：${names.md}/${example}.md`;
+    if (tree) {
+      const md = escapeHtml(names.md);
+      const pic = escapeHtml(names.pic);
+      const emoji = escapeHtml(names.emoji);
+      tree.innerHTML = [
+        "&lt;保存根目录&gt;/",
+        `├─ <b>${md}/</b>                        Markdown 文件`,
+        "│  └─ 帖子标题.md",
+        `├─ <b>${emoji}/</b>                       仅存在表情时创建（跨帖子复用）`,
+        "│  └─ emoji-&lt;内容指纹&gt;.gif",
+        `└─ <b>${pic}/</b>                       仅存在普通图片时创建`,
+        "   └─ 时间戳_随机ID/         每个帖子独立子目录",
+        "      ├─ 001.jpg            含小图、大图、视频封面",
+        "      └─ 002.png",
+      ].join("\n");
+    }
+  }
+
+  function readDirectoryNameInputs(modal) {
+    const raw = {};
+    for (const key of ["md", "pic", "emoji"]) {
+      raw[key] = modal.querySelector(`[data-dir-key="${key}"]`)?.value ?? "";
+    }
+    return raw;
+  }
+
+  function validateDirectoryNameInputs(modal) {
+    const errorElement = modal.querySelector('[data-role="directory-names-error"]');
+    try {
+      if (!MarkdownExport) throw new Error("导出组件尚未加载");
+      const names = MarkdownExport.normalizeDirectoryNames(readDirectoryNameInputs(modal));
+      settingsLastValidNames = names;
+      if (errorElement) {
+        errorElement.hidden = true;
+        errorElement.textContent = "";
+      }
+      return names;
+    } catch (error) {
+      if (errorElement) {
+        errorElement.hidden = false;
+        errorElement.textContent = error?.message || "目录名不合法";
+      }
+      return null;
+    }
+  }
+
+  function persistExporterSettings(modal, { silent = false } = {}) {
+    if (!modal) return false;
+    const names = validateDirectoryNameInputs(modal);
+    if (!names) {
+      if (!silent) setExportSettingsMessage("目录名不合法，设置尚未保存", true);
+      return false;
+    }
+    const patternInput = modal.querySelector('[data-role="filename-pattern"]');
+    const filenamePattern = String(patternInput?.value || "").trim() || "$title";
+    if (typeof chrome === "undefined" || !chrome.storage?.sync) {
+      if (!silent) setExportSettingsMessage("当前环境无法保存扩展设置", true);
+      return false;
+    }
+    const payload = {
+      filenamePattern,
+      directoryNames: names,
+      settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
+    };
+    chrome.storage.sync.set(payload, () => {
+      if (chrome.runtime?.lastError) {
+        if (!silent) setExportSettingsMessage(`保存失败：${chrome.runtime.lastError.message || "未知错误"}`, true, false);
+      } else if (!silent) {
+        setExportSettingsMessage("设置已保存");
+      }
+    });
+    return true;
+  }
+
+  function scheduleExporterSettingsSave(modal, delay = 260) {
+    if (settingsSaveTimer) window.clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = window.setTimeout(() => {
+      settingsSaveTimer = 0;
+      persistExporterSettings(modal);
+    }, delay);
+  }
+
+  function loadSettingsIntoForm(modal) {
+    if (!modal) return;
+    const patternInput = modal.querySelector('[data-role="filename-pattern"]');
+    if (typeof chrome === "undefined" || !chrome.storage?.sync) {
+      if (patternInput) patternInput.value = "$title";
+      renderSettingsPreview(modal, settingsLastValidNames);
+      return;
+    }
+    chrome.storage.sync.get({ filenamePattern: "$title", directoryNames: { ...DEFAULT_DIRECTORY_NAMES } }, (items) => {
+      if (chrome.runtime?.lastError) return;
+      const names = normalizeStoredDirectoryNames(items?.directoryNames);
+      settingsLastValidNames = names;
+      if (patternInput) patternInput.value = typeof items?.filenamePattern === "string" && items.filenamePattern ? items.filenamePattern : "$title";
+      for (const key of ["md", "pic", "emoji"]) {
+        const input = modal.querySelector(`[data-dir-key="${key}"]`);
+        if (input) input.value = names[key];
+      }
+      validateDirectoryNameInputs(modal);
+      renderSettingsPreview(modal, names);
+    });
+  }
+
+  async function refreshExportSettingsModal(modal = document.getElementById(`${EXT_ID}-settings`)) {
     if (!modal) return;
     const nameElement = modal.querySelector('[data-role="directory-name"]');
     const detailElement = modal.querySelector('[data-role="directory-detail"]');
     const chooseButton = modal.querySelector('[data-role="choose-directory"]');
-    const summaryElement = modal.querySelector('[data-role="options-summary"]');
     try {
-      const [status, options] = await Promise.all([getPageDirectoryStatus(), getExportOptions()]);
-      summaryElement.textContent = exportOptionsSummary(options);
+      const status = await getPageDirectoryStatus();
       detailElement.classList.remove("is-error");
       if (status.selected) {
-        nameElement.textContent = `保存根目录：${status.name || "已选择目录"}`;
-        detailElement.textContent = status.permission === "granted"
-          ? "已获得写入权限。Markdown 始终存入 md/；表情按内容去重保存到 emoji/ 共用；只有 >100 KB 的大图才在 pic/ 下创建该帖子的独立子目录。请把这个根目录作为 Obsidian 库打开（或让库包含它）。"
-          : "目录写入权限已失效，请重新授权；未授权前不会导出，也不会改写浏览器默认下载目录。";
-        detailElement.classList.toggle("is-error", status.permission !== "granted");
-        chooseButton.textContent = status.permission === "granted" ? "更换保存根目录" : "重新授权目录";
-        await savePageDirectoryFlags(true, status.name || "");
+        nameElement.textContent = status.name || "已选择目录";
+        if (status.permission === "granted") {
+          detailElement.textContent = "已获得写入权限。Markdown、表情和帖子图片会直接写入这个根目录下的对应目录，所有心声帖子共用。推荐直接把该根目录作为 Obsidian 库打开。";
+          chooseButton.textContent = "更换保存根目录";
+          await savePageDirectoryFlags(true, status.name || "");
+        } else {
+          detailElement.textContent = "目录写入权限已失效，请点击右侧按钮重新授权；未授权前不会导出，也不会改写浏览器默认下载目录。";
+          detailElement.classList.add("is-error");
+          chooseButton.textContent = "重新授权目录";
+        }
       } else {
         nameElement.textContent = "尚未选择保存根目录";
-        detailElement.textContent = "请选择一个自定义目录作为根目录（推荐直接选择 Obsidian 库根目录）。导出时会创建 md/，表情统一放入 emoji/，只有存在 >100 KB 大图时才创建 pic/；未选择前不能导出。";
+        detailElement.textContent = "请选择一个自定义目录作为根目录（推荐直接选择 Obsidian 库根目录）。导出前必须先完成选择；扩展不会写入浏览器默认下载目录。";
         detailElement.classList.add("is-error");
         chooseButton.textContent = "选择保存根目录";
       }
@@ -7707,186 +4292,280 @@
       nameElement.textContent = "目录配置读取失败";
       detailElement.textContent = error?.message || String(error);
       detailElement.classList.add("is-error");
-      setExportSettingsMessage(error?.message || "目录配置读取失败", true);
     }
   }
 
   function closeExportSettingsModal() {
     const modal = document.getElementById(`${EXT_ID}-settings`);
-    if (!modal) return;
+    if (!modal || modal.hidden) return;
+    if (settingsSaveTimer) {
+      window.clearTimeout(settingsSaveTimer);
+      settingsSaveTimer = 0;
+      persistExporterSettings(modal, { silent: true });
+    }
     modal.hidden = true;
     modal.setAttribute("aria-hidden", "true");
+    getExporterRoot()?.querySelector('[data-role="export"]')?.focus?.({ preventScroll: true });
   }
 
-  async function openExportSettingsModal() {
+  async function openExportSettingsModal(message = "", isError = false) {
     injectExportSettingsModal();
     const modal = document.getElementById(`${EXT_ID}-settings`);
     if (!modal) return;
     modal.hidden = false;
     modal.setAttribute("aria-hidden", "false");
     setExportSettingsMessage("");
-    await refreshExportSettingsModal();
-    modal.querySelector('[data-role="choose-directory"]')?.focus();
+    loadSettingsIntoForm(modal);
+    await refreshExportSettingsModal(modal);
+    if (message) setExportSettingsMessage(message, isError, false);
+    modal.querySelector('[data-role="close-settings"]')?.focus?.({ preventScroll: true });
   }
 
   function injectExportSettingsModal() {
     if (document.getElementById(`${EXT_ID}-settings`)) return;
     const modal = document.createElement("div");
     modal.id = `${EXT_ID}-settings`;
-    modal.className = "xs-export-settings-modal";
+    modal.className = "xs-settings-modal";
     modal.hidden = true;
     modal.setAttribute("aria-hidden", "true");
     modal.innerHTML = `
-      <div class="xs-export-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="${EXT_ID}-settings-title">
-        <div class="xs-export-settings-head">
-          <h2 class="xs-export-settings-title" id="${EXT_ID}-settings-title">Markdown 导出设置</h2>
-          <button type="button" class="xs-export-settings-close" data-role="close-settings" aria-label="关闭">×</button>
-        </div>
-        <div class="xs-export-settings-label">保存根目录</div>
-        <div class="xs-export-directory-card">
-          <div class="xs-export-directory-name" data-role="directory-name">正在读取目录配置…</div>
-          <div class="xs-export-directory-detail" data-role="directory-detail"></div>
-          <div class="xs-export-directory-actions">
-            <button type="button" class="xs-export-settings-btn-primary" data-role="choose-directory">选择保存根目录</button>
+      <div class="xs-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="${EXT_ID}-settings-title">
+        <header class="xs-settings-header">
+          <div class="xs-settings-brand">
+            <div class="xs-settings-logo" aria-hidden="true">M↓</div>
+            <div class="xs-settings-brand-copy">
+              <h2 class="xs-settings-title" id="${EXT_ID}-settings-title">心声 Markdown 导出助手</h2>
+              <div class="xs-settings-version">v${escapeHtml(EXPORTER_VERSION)} · 只导出 Markdown 与图片 · 本地写入</div>
+            </div>
           </div>
+          <button type="button" class="xs-settings-close" data-role="close-settings" aria-label="关闭设置" title="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
+          </button>
+        </header>
+        <div class="xs-settings-body">
+          <section class="xs-settings-hero" aria-label="功能介绍">
+            <div class="xs-settings-hero-eyebrow">功能介绍</div>
+            <div class="xs-settings-hero-title">把心声帖子保存成可长期阅读的 Markdown</div>
+            <p>只导出 Markdown 与图片文件：帖子正文、投票、活动报名、结构化字段、全部评论与楼中楼都会保留。Markdown 中的表情使用等宽内联引用，其余图片全部落盘到每个帖子独立的图片子目录。</p>
+            <div class="xs-settings-hero-tags"><span>只存 Markdown 与图片</span><span>表情跨帖复用</span><span>图片全部落盘</span><span>页面尽量静止</span></div>
+          </section>
+
+          <section class="xs-settings-section">
+            <div class="xs-settings-section-head"><span class="xs-settings-index">01</span><h3>保存目录</h3><span class="xs-settings-section-line"></span></div>
+            <div class="xs-settings-directory-card">
+              <div class="xs-settings-directory-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.6a1.9 1.9 0 0 1 1.9-1.9h4l2 2h7.2a1.9 1.9 0 0 1 1.9 1.9v8a1.9 1.9 0 0 1-1.9 1.9H5.4a1.9 1.9 0 0 1-1.9-1.9z"></path></svg>
+              </div>
+              <div class="xs-settings-directory-copy">
+                <div class="xs-settings-directory-label">固定保存根目录</div>
+                <div class="xs-settings-directory-name" data-role="directory-name">正在读取目录配置…</div>
+                <div class="xs-settings-directory-detail" data-role="directory-detail"></div>
+              </div>
+              <button type="button" class="xs-settings-btn-primary" data-role="choose-directory">选择保存根目录</button>
+            </div>
+            <p class="xs-settings-hint">目录句柄保存在当前心声页面的同源 IndexedDB 中，由同一心声域名下的所有帖子共用；扩展只写入你选择的目录，不会写入浏览器默认下载目录。</p>
+          </section>
+
+          <section class="xs-settings-section">
+            <div class="xs-settings-section-head"><span class="xs-settings-index">02</span><h3>命名设置</h3><span class="xs-settings-section-line"></span></div>
+            <div class="xs-settings-field">
+              <label class="xs-settings-label" for="${EXT_ID}-filename-pattern">Markdown 文件名模板</label>
+              <input type="text" id="${EXT_ID}-filename-pattern" class="xs-settings-input" data-role="filename-pattern" spellcheck="false" autocomplete="off" placeholder="$title" />
+              <div class="xs-settings-chips" role="group" aria-label="插入文件名变量">
+                ${FILENAME_VARIABLES.map((variable) => `<button type="button" class="xs-settings-chip" data-var="${variable}">${variable}</button>`).join("")}
+              </div>
+              <div class="xs-settings-hint">点击变量可插入到光标位置，无需填写 <code>.md</code>；重名时自动使用“标题 (2).md”。</div>
+              <div class="xs-settings-preview" data-role="filename-preview"></div>
+            </div>
+            <div class="xs-settings-field">
+              <div class="xs-settings-label-row">
+                <div class="xs-settings-label">自定义目录名</div>
+                <button type="button" class="xs-settings-link-btn" data-role="reset-directory-names">恢复默认目录名</button>
+              </div>
+              <div class="xs-settings-dir-grid">
+                <label class="xs-settings-dir-field"><span>Markdown 目录</span><input type="text" class="xs-settings-input" data-dir-key="md" spellcheck="false" autocomplete="off" placeholder="md" /></label>
+                <label class="xs-settings-dir-field"><span>表情目录</span><input type="text" class="xs-settings-input" data-dir-key="emoji" spellcheck="false" autocomplete="off" placeholder="emoji" /></label>
+                <label class="xs-settings-dir-field"><span>图片目录</span><input type="text" class="xs-settings-input" data-dir-key="pic" spellcheck="false" autocomplete="off" placeholder="pic" /></label>
+              </div>
+              <div class="xs-settings-inline-error" data-role="directory-names-error" role="alert" hidden></div>
+              <div class="xs-settings-hint">默认是 <code>md</code>、<code>pic</code>、<code>emoji</code>。这里只自定义根目录下的文件夹名：Markdown 文件名由上面的模板决定，图片仍按 <code>001.jpg</code> 递增，表情仍按内容指纹命名。改名只影响之后的导出，不迁移旧文件。</div>
+            </div>
+          </section>
+
+          <section class="xs-settings-section">
+            <div class="xs-settings-section-head"><span class="xs-settings-index">03</span><h3>输出结构与图片规则</h3><span class="xs-settings-section-line"></span></div>
+            <pre class="xs-settings-tree" data-role="output-tree" aria-label="输出目录结构"></pre>
+            <ul class="xs-settings-rules">
+              <li><b>表情</b>：不论大小统一存入表情目录，按内容指纹命名；同一表情在不同帖子、不同楼层出现时复用同一份文件，Markdown 中以内联图片引用并左右留空格。</li>
+              <li><b>其他所有图片</b>：普通小图、大图、视频封面全部保存到图片目录下的帖子独立子目录，Markdown 使用相对路径引用；<b>不再有 Base64 内嵌图片</b>，同一帖子内完全相同的图片只保存一份。</li>
+              <li><b>按需创建目录</b>：没有普通图片时不创建图片目录或空帖子子目录；没有表情时不创建表情目录。Markdown 不内嵌图片后，导出的 Markdown 文件体积更小、加载更快。</li>
+              <li><b>其他内容</b>：不生成 HTML、ZIP、附件文件或完整视频；视频只保留封面，附件只列出名称，投票、活动报名和结构化字段按原格式写入 Markdown。同名 Markdown 不覆盖，自动编号。</li>
+            </ul>
+          </section>
+
+          <section class="xs-settings-section">
+            <div class="xs-settings-section-head"><span class="xs-settings-index">04</span><h3>使用方法</h3><span class="xs-settings-section-line"></span></div>
+            <ol class="xs-settings-steps">
+              <li><b>打开一篇心声帖子</b>：在 Chrome 或 Edge 中打开 <code>https://xinsheng.huawei.com/next/detail/*</code> 详情页并保持登录。</li>
+              <li><b>选择保存根目录</b>：点击浏览器工具栏的扩展图标打开本设置页，在“保存目录”中选择或授权一个根目录；推荐直接选择 Obsidian 库根目录。</li>
+              <li><b>点击下载按钮</b>：关闭设置页，点击页面右下角固定的圆形下载按钮。导出期间按钮外圈会按进度从 0 走到 100%；成功后外圈会再绕按钮完整转一圈并显示 ✓，短暂停留后恢复；失败时外圈变红并显示 ✕，同时给出简短原因。</li>
+              <li><b>查看导出结果</b>：导出完成后，用 Obsidian 打开根目录（或包含根目录的库），在 Markdown 目录中打开对应帖子；不要只把 Markdown 目录单独作为库，也不要在导出后单独移动图片或表情目录。</li>
+            </ol>
+            <div class="xs-settings-note">
+              <div class="xs-settings-note-title">抓取说明</div>
+              <p>导出优先通过心声 API 获取正文、评论、楼中楼与资源信息。API 请求阶段不会滚动、翻页、点击、改动页面或重载页面；随后只读页面补充 API 未提供的置顶标记、特殊评论、投票与活动状态、附件名称等。只有必须触发页面懒加载、翻页或展开才能拿到的数据，才会在评论区执行必要的页面操作，结束后自动恢复原来的评论页与阅读位置，不会刷新或跳转页面。API 完全不可用时回退到页面抓取，确保功能完整。</p>
+            </div>
+          </section>
         </div>
-        <p class="xs-export-settings-layout">目录结构：<code>md/帖子标题.md</code> · <code>emoji/共用表情</code> · <code>pic/时间戳_随机ID/图片</code><br>表情去重存入 emoji/ 并内联显示；普通小图（≤100 KB）内嵌，大图以 <code>../pic/…</code> 引用。</p>
-        <p class="xs-export-settings-summary" data-role="options-summary"></p>
-        <div class="xs-export-settings-message" role="status"></div>
-        <div class="xs-export-settings-footer">
-          <button type="button" class="xs-export-settings-btn-secondary" data-role="close-settings">取消</button>
-          <button type="button" class="xs-export-settings-btn-primary" data-role="start-export">开始导出</button>
-        </div>
+        <footer class="xs-settings-footer">
+          <div class="xs-settings-message" data-role="settings-message" role="status" aria-live="polite"></div>
+          <div class="xs-settings-feedback">意见建议讨论请到 <a href="https://openxinsheng.com/t/topic/2300" target="_blank" rel="noopener noreferrer">https://openxinsheng.com/t/topic/2300</a></div>
+          <div class="xs-settings-credit">鸣谢：本项目 fork 自原作者 <a href="https://github.com/buggg-hfc/xinsheng-exporter" target="_blank" rel="noopener noreferrer">buggg-hfc/xinsheng-exporter</a>，感谢原作者的无私付出。</div>
+        </footer>
       </div>`;
 
     modal.querySelectorAll('[data-role="close-settings"]').forEach((button) => button.addEventListener("click", closeExportSettingsModal));
     modal.addEventListener("click", (event) => {
       if (event.target === modal) closeExportSettingsModal();
     });
-    modal.querySelector('[data-role="choose-directory"]')?.addEventListener("click", async (event) => {
-      const button = event.currentTarget;
-      button.disabled = true;
-      setExportSettingsMessage("");
+
+    const chooseButton = modal.querySelector('[data-role="choose-directory"]');
+    chooseButton?.addEventListener("click", async () => {
+      chooseButton.disabled = true;
+      setExportSettingsMessage("请在弹出的窗口中选择目录并允许写入…", false, false);
       try {
         const result = await chooseOrAuthorizePageDirectory();
-        await refreshExportSettingsModal();
-        setExportSettingsMessage(result.reauthorized ? "保存根目录已重新授权。" : "保存根目录已更新；所有心声帖子共用此目录。");
+        await refreshExportSettingsModal(modal);
+        setExportSettingsMessage(result.reauthorized ? "保存目录已重新授权。" : "保存目录已更新；所有心声帖子共用此目录。");
       } catch (error) {
-        if (error?.name !== "AbortError") setExportSettingsMessage(error?.message || "选择目录失败", true);
+        if (error?.name !== "AbortError") setExportSettingsMessage(error?.message || "选择目录失败", true, false);
+        else setExportSettingsMessage("");
       } finally {
-        button.disabled = false;
+        chooseButton.disabled = false;
       }
     });
-    modal.querySelector('[data-role="start-export"]')?.addEventListener("click", () => {
-      closeExportSettingsModal();
-      exportPost();
-    });
-    document.documentElement.appendChild(modal);
-  }
 
-  function setFloatingButtonBusy(isBusy) {
-    const root = document.getElementById(`${EXT_ID}-root`);
-    const btn = root?.querySelector('[data-role="export"]');
-    const settingsButton = root?.querySelector('[data-role="settings"]');
-    const label = root?.querySelector('.xs-exporter-label');
-    if (!btn) return;
-    btn.disabled = Boolean(isBusy);
-    if (settingsButton) settingsButton.disabled = Boolean(isBusy);
-    if (label) label.textContent = isBusy ? "导出中…" : "导出";
-    root.classList.toggle("is-exporting", Boolean(isBusy));
+    const patternInput = modal.querySelector('[data-role="filename-pattern"]');
+    patternInput?.addEventListener("input", () => {
+      renderSettingsPreview(modal, settingsLastValidNames);
+      scheduleExporterSettingsSave(modal);
+    });
+    patternInput?.addEventListener("change", () => {
+      const value = String(patternInput.value || "").trim() || "$title";
+      if (patternInput.value !== value) patternInput.value = value;
+      renderSettingsPreview(modal, settingsLastValidNames);
+      scheduleExporterSettingsSave(modal, 0);
+    });
+    modal.querySelectorAll("[data-var]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        if (!patternInput) return;
+        const variable = chip.dataset.var || "";
+        const start = patternInput.selectionStart ?? patternInput.value.length;
+        const end = patternInput.selectionEnd ?? patternInput.value.length;
+        const value = patternInput.value;
+        patternInput.value = value.slice(0, start) + variable + value.slice(end);
+        patternInput.selectionStart = patternInput.selectionEnd = start + variable.length;
+        patternInput.focus();
+        renderSettingsPreview(modal, settingsLastValidNames);
+        scheduleExporterSettingsSave(modal);
+      });
+    });
+
+    modal.querySelectorAll("[data-dir-key]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const names = validateDirectoryNameInputs(modal);
+        if (!names) {
+          setExportSettingsMessage("目录名不合法，请修正后再导出", true, false);
+          return;
+        }
+        setExportSettingsMessage("");
+        renderSettingsPreview(modal, names);
+        scheduleExporterSettingsSave(modal);
+      });
+      input.addEventListener("blur", () => {
+        const key = input.dataset.dirKey;
+        const names = validateDirectoryNameInputs(modal);
+        if (names) {
+          input.value = names[key];
+          renderSettingsPreview(modal, names);
+        } else if (!String(input.value || "").trim()) {
+          input.value = DEFAULT_DIRECTORY_NAMES[key] || "";
+          const fixed = validateDirectoryNameInputs(modal);
+          if (fixed) renderSettingsPreview(modal, fixed);
+        }
+      });
+    });
+    modal.querySelector('[data-role="reset-directory-names"]')?.addEventListener("click", () => {
+      for (const key of ["md", "pic", "emoji"]) {
+        const input = modal.querySelector(`[data-dir-key="${key}"]`);
+        if (input) input.value = DEFAULT_DIRECTORY_NAMES[key];
+      }
+      settingsLastValidNames = { ...DEFAULT_DIRECTORY_NAMES };
+      validateDirectoryNameInputs(modal);
+      renderSettingsPreview(modal, settingsLastValidNames);
+      scheduleExporterSettingsSave(modal, 0);
+    });
+
+    document.documentElement.appendChild(modal);
   }
 
   function createExporterRoot() {
     const root = document.createElement("div");
     root.id = `${EXT_ID}-root`;
     root.className = "xs-exporter-root";
+    root.dataset.state = "idle";
+    root.dataset.progress = "0";
+    root.style.setProperty("--xs-ring-circumference", String(RING_CIRCUMFERENCE));
+    root.style.setProperty("--xs-ring-offset", String(RING_CIRCUMFERENCE));
     root.innerHTML = `
-      <div class="xs-exporter-actions" role="group" aria-label="心声 Markdown 导出">
-        <button type="button" class="xs-site-action" data-role="export" title="导出 Markdown" aria-label="导出 Markdown">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <div class="xs-exporter-notice" id="${EXT_ID}-notice" role="status" aria-live="polite" hidden></div>
+      <button type="button" class="xs-export-button" data-role="export" title="导出 Markdown" aria-label="导出 Markdown">
+        <svg class="xs-export-ring" viewBox="0 0 60 60" width="60" height="60" aria-hidden="true">
+          <circle class="xs-export-ring-track" cx="30" cy="30" r="${RING_RADIUS}"></circle>
+          <circle class="xs-export-ring-value" cx="30" cy="30" r="${RING_RADIUS}"></circle>
+        </svg>
+        <span class="xs-export-icon xs-export-icon-download" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3.5v10.2"></path>
             <path d="m7.8 9.5 4.2 4.2 4.2-4.2"></path>
             <path d="M5 14.5v3.2a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-3.2"></path>
           </svg>
-          <span class="xs-exporter-label xs-sr-only">导出</span>
-          <span class="xs-site-tip" aria-hidden="true">导出 Markdown</span>
-        </button>
-        <button type="button" class="xs-site-action" data-role="settings" title="保存目录设置" aria-label="保存目录设置">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3.5 7.6a1.9 1.9 0 0 1 1.9-1.9h4l2 2h7.2a1.9 1.9 0 0 1 1.9 1.9v8a1.9 1.9 0 0 1-1.9 1.9H5.4a1.9 1.9 0 0 1-1.9-1.9z"></path>
-            <circle cx="13.3" cy="13.6" r="2.35"></circle>
-            <path d="M13.3 10.3v1.1M13.3 15.8v1.1M10 13.6h1.1M15.5 13.6h1.1"></path>
-          </svg>
-          <span class="xs-site-tip" aria-hidden="true">保存目录设置</span>
-        </button>
-      </div>
-    `;
-    root.querySelector('[data-role="settings"]')?.addEventListener("click", () => openExportSettingsModal());
+        </span>
+        <span class="xs-export-icon xs-export-icon-check" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.6 4.4 4.4L19 7.1"></path></svg>
+        </span>
+        <span class="xs-export-icon xs-export-icon-error" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"></path></svg>
+        </span>
+      </button>`;
     root.querySelector('[data-role="export"]')?.addEventListener("click", () => exportPost());
     return root;
   }
 
-  function getVisibleSiteFixedBox() {
-    const host = document.querySelector("#fixed-box-id, .fixed-box");
-    if (!host) return null;
-    const rect = host.getBoundingClientRect();
-    // 仅在原站按钮实际处在可视区域内时整合，避免窄视口跟着原站的固定偏移一起被裁出屏幕。
-    if (!rect || rect.width < 24 || rect.height < 24 || rect.left < 0 || rect.right > window.innerWidth) return null;
-    return host;
-  }
-
+  // 页面内唯一的入口：固定在视口右下角，不依赖原站的固定栏，也不随页面滚动。
   function injectButton() {
-    let root = document.getElementById(`${EXT_ID}-root`);
+    let root = getExporterRoot();
     if (!root) {
       root = createExporterRoot();
-      injectExportSettingsModal();
+      document.documentElement.appendChild(root);
     }
-    const host = getVisibleSiteFixedBox();
-    if (host) {
-      if (root.parentElement !== host) host.appendChild(root);
-      root.classList.add("is-site-integrated");
-      root.classList.remove("is-fallback");
-    } else {
-      if (root.parentElement !== document.documentElement) document.documentElement.appendChild(root);
-      root.classList.remove("is-site-integrated");
-      root.classList.add("is-fallback");
-    }
-    applyFloatingButtonTheme();
+    return root;
   }
 
   function start() {
-    // v1.30：不再改写原帖页面中的投票状态 DOM。
-    // 投票状态 badge 只在导出的 HTML 中渲染，避免干扰 Vue 的原始组件和投票贴打开流程。
     injectButton();
-    refreshFloatingButtonTheme();
-    if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
-      chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (areaName === "sync" && changes.themeColor) applyFloatingButtonTheme(changes.themeColor.newValue);
+    injectExportSettingsModal();
+    if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+      chrome.runtime.onMessage.addListener((message) => {
+        if (message?.type === "XS_OPEN_SETTINGS") {
+          void openExportSettingsModal();
+        }
+        return false;
       });
     }
-    const refreshForColorScheme = () => applyFloatingButtonTheme();
-    if (floatingButtonColorScheme?.addEventListener) floatingButtonColorScheme.addEventListener("change", refreshForColorScheme);
-    else if (floatingButtonColorScheme?.addListener) floatingButtonColorScheme.addListener(refreshForColorScheme);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") closeExportSettingsModal();
     });
-    let mountScheduled = false;
-    const scheduleMount = () => {
-      if (mountScheduled) return;
-      mountScheduled = true;
-      const run = () => {
-        mountScheduled = false;
-        injectButton();
-      };
-      if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(run);
-      else window.setTimeout(run, 16);
-    };
-    const observer = new MutationObserver(scheduleMount);
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-    window.addEventListener("resize", scheduleMount);
-    window.addEventListener("load", scheduleMount);
-    // 字体/样式异步加载后原站固定栏位置可能变化；补几次轻量检查。
-    [500, 1500, 3000].forEach((delay) => window.setTimeout(scheduleMount, delay));
   }
 
   start();

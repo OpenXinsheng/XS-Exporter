@@ -1,13 +1,11 @@
 (function initXinshengMarkdownExport(globalScope) {
   "use strict";
 
-  // 图片按“实际二进制字节数”分流：≤100 KB 内嵌，>100 KB 写入 pic/。
-  // 这里使用 1024 字节为 1 KB，即 100 KB = 102,400 字节。
-  const IMAGE_INLINE_LIMIT_KB = 100;
-  const IMAGE_INLINE_LIMIT_BYTES = IMAGE_INLINE_LIMIT_KB * 1024;
-  const MD_DIR_NAME = "md";
-  const PIC_DIR_NAME = "pic";
-  const EMOJI_DIR_NAME = "emoji";
+  // 根目录下三个目录的默认名称；用户可在设置页中分别自定义。
+  const DEFAULT_DIRECTORY_NAMES = Object.freeze({ md: "md", pic: "pic", emoji: "emoji" });
+  const DIRECTORY_LABELS = Object.freeze({ md: "Markdown", pic: "图片", emoji: "表情" });
+  const MAX_DIRECTORY_NAME_LENGTH = 64;
+  const RESERVED_WINDOWS_NAMES = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
   const MIME_EXTENSIONS = Object.freeze({
     "image/jpeg": "jpg",
@@ -33,17 +31,37 @@
     return /^image\/[a-z0-9][a-z0-9.+-]*$/.test(normalized) ? normalized : "";
   }
 
-  function bytesToBase64(bytes) {
-    const chunkSize = 0x8000;
-    let binary = "";
-    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunkSize));
+  // 校验单个目录名：只允许根目录下的单层文件夹名，拒绝路径分隔符、控制字符与
+  // Windows 非法/保留名称。空值回退默认名；非法值直接抛错，避免写到意外位置。
+  function normalizeDirectoryName(value, fallback, label = "目录") {
+    if (value == null || String(value).trim() === "") return fallback;
+    const name = String(value).trim();
+    if (name === "." || name === "..") throw new Error(`${label}目录名不能是“${name}”`);
+    if (/[\\/:*?"<>|]/.test(name) || /[\u0000-\u001f\u007f]/.test(name)) {
+      throw new Error(`${label}目录名不能包含 \\ / : * ? " < > | 或控制字符`);
     }
-    return btoa(binary);
+    if (/[. ]$/.test(name)) throw new Error(`${label}目录名不能以句点或空格结尾`);
+    if (RESERVED_WINDOWS_NAMES.test(name)) throw new Error(`${label}目录名“${name}”是系统保留名称`);
+    if (name.length > MAX_DIRECTORY_NAME_LENGTH) throw new Error(`${label}目录名不能超过 ${MAX_DIRECTORY_NAME_LENGTH} 个字符`);
+    return name;
   }
 
-  function toBase64DataUrl(mime, bytes) {
-    return `data:${mime};base64,${bytesToBase64(bytes)}`;
+  function normalizeDirectoryNames(input = {}) {
+    const source = input && typeof input === "object" ? input : {};
+    const names = {
+      md: normalizeDirectoryName(source.md, DEFAULT_DIRECTORY_NAMES.md, DIRECTORY_LABELS.md),
+      pic: normalizeDirectoryName(source.pic, DEFAULT_DIRECTORY_NAMES.pic, DIRECTORY_LABELS.pic),
+      emoji: normalizeDirectoryName(source.emoji, DEFAULT_DIRECTORY_NAMES.emoji, DIRECTORY_LABELS.emoji),
+    };
+    const seen = new Map();
+    for (const key of ["md", "pic", "emoji"]) {
+      const folded = names[key].toLowerCase();
+      if (seen.has(folded)) {
+        throw new Error(`${DIRECTORY_LABELS[seen.get(folded)]}目录名和${DIRECTORY_LABELS[key]}目录名不能相同（“${names[key]}”）`);
+      }
+      seen.set(folded, key);
+    }
+    return names;
   }
 
   // 兼容 base64 与百分号编码的 data URL；返回原始 MIME 和解码后的真实字节。
@@ -87,18 +105,23 @@
     return value;
   }
 
-  function createMarkdownMediaRegistry(postFolderName) {
+  function createMarkdownMediaRegistry(postFolderName, directoryNames = {}) {
     const folder = assertPostFolderName(postFolderName);
+    const names = normalizeDirectoryNames({
+      md: DEFAULT_DIRECTORY_NAMES.md,
+      pic: directoryNames?.pic,
+      emoji: directoryNames?.emoji,
+    });
     return {
       postFolderName: folder,
+      picDirName: names.pic,
+      emojiDirName: names.emoji,
       files: Object.create(null),
       emojiFiles: Object.create(null),
       byDataUrl: new Map(),
       emojiByName: new Map(),
       nextIndex: 0,
       stats: {
-        inline: 0,
-        inlineBytes: 0,
         savedOccurrences: 0,
         savedFiles: 0,
         savedBytes: 0,
@@ -110,10 +133,9 @@
     };
   }
 
-  // 返回 Markdown 中应使用的 src：
-  // - 小图：规范化后的 data:image/...;base64,...（不落盘）
-  // - 大图：../pic/<帖子子目录>/<序号>.<扩展名>（相对 md/ 下的 Markdown 文件）
-  // - 无法解码或不是图片：null，由调用方写入原插件的“未能离线保存”提示。
+  // 普通图片（无论原始字节大小）一律落盘，返回 Markdown 中使用的相对路径
+  // ../<pic 目录>/<帖子子目录>/<序号>.<扩展名>；同一帖子内完全相同的图片只写一份。
+  // 无法解码或不是图片时返回 null，由调用方写入“未能离线保存”提示。
   function registerMarkdownImage(registry, dataUrl) {
     if (!registry || typeof registry !== "object" || !registry.files || !registry.stats) {
       throw new TypeError("无效的 Markdown 图片登记器");
@@ -126,20 +148,15 @@
       return null;
     }
 
-    if (parsed.bytes.length <= IMAGE_INLINE_LIMIT_BYTES) {
-      registry.stats.inline += 1;
-      registry.stats.inlineBytes += parsed.bytes.length;
-      return { inline: true, src: toBase64DataUrl(imageMime, parsed.bytes) };
-    }
-
     registry.stats.savedOccurrences += 1;
     const existing = registry.byDataUrl.get(source);
     if (existing) return existing;
 
     const index = ++registry.nextIndex;
     const fileName = `${String(index).padStart(3, "0")}.${extensionForMime(imageMime)}`;
-    const src = `../${PIC_DIR_NAME}/${registry.postFolderName}/${fileName}`;
-    const entry = { inline: false, src, fileName, bytes: parsed.bytes.length };
+    const picDirName = registry.picDirName || DEFAULT_DIRECTORY_NAMES.pic;
+    const src = `../${picDirName}/${registry.postFolderName}/${fileName}`;
+    const entry = { src, fileName, bytes: parsed.bytes.length };
     registry.files[fileName] = parsed.bytes;
     registry.byDataUrl.set(source, entry);
     registry.stats.savedFiles += 1;
@@ -168,7 +185,7 @@
     return [h1, h2, h3, h4].map((value) => (value >>> 0).toString(16).padStart(8, "0")).join("");
   }
 
-  // 所有表情（不论原始大小）都放入根目录 emoji/，按内容指纹命名。
+  // 所有表情（不论原始大小）都放入根目录的表情目录，按内容指纹命名。
   // 同一帖子内重复出现只登记一份文件；跨帖子复用由 writeMarkdownExport 跳过已存在文件。
   function registerMarkdownEmoji(registry, dataUrl) {
     if (!registry || typeof registry !== "object" || !registry.emojiFiles || !registry.stats) {
@@ -185,10 +202,10 @@
     const fileName = `emoji-${emojiContentFingerprint(parsed.bytes)}.${extensionForMime(imageMime)}`;
     const existing = registry.emojiByName.get(fileName);
     if (existing) return existing;
+    const emojiDirName = registry.emojiDirName || DEFAULT_DIRECTORY_NAMES.emoji;
     const entry = {
-      inline: false,
       emoji: true,
-      src: `../${EMOJI_DIR_NAME}/${fileName}`,
+      src: `../${emojiDirName}/${fileName}`,
       fileName,
       bytes: parsed.bytes.length,
     };
@@ -201,11 +218,6 @@
 
   function escapeMarkdownInline(value) {
     return String(value ?? "").replace(/([\\`*_{}\[\]()#+.!|>~-])/g, "\\$1").replace(/\r?\n/g, " ").trim();
-  }
-
-  function markdownMeta(label, value) {
-    if (value === "" || value == null) return "";
-    return `> **${label}：** ${escapeMarkdownInline(value)}`;
   }
 
   function escapeHtmlAttribute(value) {
@@ -340,7 +352,8 @@
       : doc;
     const postFolderName = assertPostFolderName(options.postFolderName);
     const safeBase = sanitizeMarkdownBaseName(options.baseName || data?.post?.title || "心声帖子");
-    const registry = createMarkdownMediaRegistry(postFolderName);
+    const names = normalizeDirectoryNames(options.directoryNames || {});
+    const registry = createMarkdownMediaRegistry(postFolderName, { pic: names.pic, emoji: names.emoji });
     const post = data?.post || {};
 
     function offlineHtmlToMarkdown(html) {
@@ -612,15 +625,16 @@
   }
 
   async function prepareMarkdownExportTarget(rootHandle, options = {}) {
-    const mdDirectory = await getOrCreateLayoutDirectory(rootHandle, MD_DIR_NAME);
-    // pic/ 只在确实需要落盘大图时才创建，这里仅检查它是否已经存在或是被同名文件占用。
-    const picDirectory = await getOptionalLayoutDirectory(rootHandle, PIC_DIR_NAME);
-    // emoji/ 也是按需创建；这里只读取已有目录并提前发现同名文件冲突。
-    const emojiDirectory = await getOptionalLayoutDirectory(rootHandle, EMOJI_DIR_NAME);
+    const names = normalizeDirectoryNames(options.directoryNames || {});
+    const mdDirectory = await getOrCreateLayoutDirectory(rootHandle, names.md);
+    // 图片目录只在确实需要落盘图片时才创建，这里仅检查它是否已经存在或是被同名文件占用。
+    const picDirectory = await getOptionalLayoutDirectory(rootHandle, names.pic);
+    // 表情目录也是按需创建；这里只读取已有目录并提前发现同名文件冲突。
+    const emojiDirectory = await getOptionalLayoutDirectory(rootHandle, names.emoji);
     const desiredName = buildMarkdownFilename(options.baseName || "心声帖子");
     const mdFilename = await resolveUniqueMarkdownFilename(mdDirectory, desiredName);
     const postFolderName = await createUniquePostFolderName(picDirectory, options);
-    return { rootHandle, mdDirectory, picDirectory, emojiDirectory, mdFilename, postFolderName };
+    return { rootHandle, directoryNames: names, mdDirectory, picDirectory, emojiDirectory, mdFilename, postFolderName };
   }
 
   function toWritableBytes(value) {
@@ -649,6 +663,7 @@
   // 避免留下引用不存在图片的 .md，或留下半套资源。
   async function writeMarkdownExport(target, payload = {}) {
     if (!target?.mdDirectory) throw new TypeError("导出目标尚未准备好");
+    const names = normalizeDirectoryNames(target.directoryNames || {});
     const mdFilename = String(target.mdFilename || "");
     if (!mdFilename || /[\\/]/.test(mdFilename)) throw new Error("Markdown 文件名不合法");
     const postFolderName = assertPostFolderName(target.postFolderName);
@@ -667,10 +682,10 @@
     const writtenImages = [];
     const writtenEmojiFiles = [];
     try {
-      // 没有 >100 KB 大图时不接触 pic/，更不为该帖创建空子目录。
+      // 没有普通图片时不接触图片目录，更不为该帖创建空子目录。
       if (fileNames.length) {
         if (!picDirectory) {
-          picDirectory = await getOrCreateLayoutDirectory(target.rootHandle, PIC_DIR_NAME);
+          picDirectory = await getOrCreateLayoutDirectory(target.rootHandle, names.pic);
           picRootCreated = true;
         }
         postDirectory = await picDirectory.getDirectoryHandle(postFolderName, { create: true });
@@ -680,11 +695,11 @@
           await writeFileViaHandle(postDirectory, fileName, toWritableBytes(mediaFiles[fileName]), () => writtenImages.push(fileName));
         }
       }
-      // 表情统一写入根目录 emoji/。按内容指纹命名：
+      // 表情统一写入根目录的表情目录。按内容指纹命名：
       // 同一导出内已去重；跨帖子若文件已存在则直接复用，不覆盖也不重复写入。
       if (emojiFileNames.length) {
         if (!emojiDirectory) {
-          emojiDirectory = await getOrCreateLayoutDirectory(target.rootHandle, EMOJI_DIR_NAME);
+          emojiDirectory = await getOrCreateLayoutDirectory(target.rootHandle, names.emoji);
           emojiRootCreated = true;
         }
         for (const fileName of emojiFileNames) {
@@ -736,7 +751,7 @@
           }
           // 若 pic/ 是本次才创建的，并且回滚后已为空，则一并移除，避免留下空文件夹。
           if (postFolderRemoved && picRootCreated) {
-            try { await target.rootHandle.removeEntry(PIC_DIR_NAME); } catch (cleanupError) {
+            try { await target.rootHandle.removeEntry(names.pic); } catch (cleanupError) {
               if (!isNotFoundError(cleanupError)) cleanupErrors.push(cleanupError);
             }
           }
@@ -744,7 +759,7 @@
       }
       // 如果 pic/ 是本次才创建的，但帖子子目录都还没建立成功，也一并回滚空的 pic/。
       if (!postDirectory && picRootCreated) {
-        try { await target.rootHandle.removeEntry(PIC_DIR_NAME); } catch (cleanupError) {
+        try { await target.rootHandle.removeEntry(names.pic); } catch (cleanupError) {
           if (!isNotFoundError(cleanupError)) cleanupErrors.push(cleanupError);
         }
       }
@@ -759,7 +774,7 @@
       }
       // 只清理本次新建的表情文件；已存在的共用表情文件永远不在回滚范围内。
       if (allEmojiRemoved && emojiRootCreated) {
-        try { await target.rootHandle.removeEntry(EMOJI_DIR_NAME); } catch (cleanupError) {
+        try { await target.rootHandle.removeEntry(names.emoji); } catch (cleanupError) {
           if (!isNotFoundError(cleanupError)) cleanupErrors.push(cleanupError);
         }
       }
@@ -771,11 +786,12 @@
     return {
       mdFilename,
       postFolderName: createdPic ? postFolderName : "",
-      mdPath: `${MD_DIR_NAME}/${mdFilename}`,
-      picPath: createdPic ? `${PIC_DIR_NAME}/${postFolderName}` : "",
+      directoryNames: names,
+      mdPath: `${names.md}/${mdFilename}`,
+      picPath: createdPic ? `${names.pic}/${postFolderName}` : "",
       imageFiles: writtenImages.slice(),
       imageCount: writtenImages.length,
-      emojiPath: emojiFileNames.length ? EMOJI_DIR_NAME : "",
+      emojiPath: emojiFileNames.length ? names.emoji : "",
       emojiFiles: emojiFileNames.slice(),
       newEmojiFiles: writtenEmojiFiles.slice(),
       emojiCount: emojiFileNames.length,
@@ -783,11 +799,9 @@
   }
 
   const api = Object.freeze({
-    IMAGE_INLINE_LIMIT_KB,
-    IMAGE_INLINE_LIMIT_BYTES,
-    MD_DIR_NAME,
-    PIC_DIR_NAME,
-    EMOJI_DIR_NAME,
+    DEFAULT_DIRECTORY_NAMES,
+    normalizeDirectoryName,
+    normalizeDirectoryNames,
     parseDataUrl,
     extensionForMime,
     createMarkdownMediaRegistry,

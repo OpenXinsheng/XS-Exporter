@@ -31,40 +31,32 @@ test("parseDataUrl 支持 base64 与百分号编码并返回原始字节", () =>
   assert.equal(core.parseDataUrl("data:image/png;base64,***"), null);
 });
 
-test("100 KB 边界按解码后的二进制字节计数", () => {
-  assert.equal(core.IMAGE_INLINE_LIMIT_BYTES, 102400);
-  assert.equal(core.IMAGE_INLINE_LIMIT_KB, 100);
+test("所有普通图片不论大小都落盘，不再有内嵌 Base64", () => {
   const folder = "1765867512345_3f9a7c2d";
-
-  const atLimit = core.createMarkdownMediaRegistry(folder);
-  const inline = core.registerMarkdownImage(atLimit, dataUrl("image/png", bytesOfSize(102400)));
-  assert.equal(inline.inline, true);
-  assert.match(inline.src, /^data:image\/png;base64,/);
-  assert.equal(Object.keys(atLimit.files).length, 0);
-  assert.equal(atLimit.stats.inline, 1);
-  assert.equal(atLimit.stats.savedFiles, 0);
-  assert.equal(core.parseDataUrl(inline.src).bytes.length, 102400);
-
-  const overLimit = core.createMarkdownMediaRegistry(folder);
-  const bytes = bytesOfSize(102401);
-  const saved = core.registerMarkdownImage(overLimit, dataUrl("image/png", bytes));
-  assert.equal(saved.inline, false);
-  assert.equal(saved.src, `../pic/${folder}/001.png`);
-  assert.equal(saved.fileName, "001.png");
-  assert.deepEqual(Buffer.from(overLimit.files["001.png"]), Buffer.from(bytes));
-  assert.equal(overLimit.stats.savedFiles, 1);
-  assert.equal(overLimit.stats.savedBytes, 102401);
+  for (const size of [1, 141, 102400, 102401]) {
+    const registry = core.createMarkdownMediaRegistry(folder);
+    const bytes = bytesOfSize(size);
+    const saved = core.registerMarkdownImage(registry, dataUrl("image/png", bytes));
+    assert.equal(saved.src, `../pic/${folder}/001.png`);
+    assert.equal(saved.inline, undefined);
+    assert.equal(saved.bytes, size);
+    assert.deepEqual(Buffer.from(registry.files["001.png"]), Buffer.from(bytes));
+    assert.equal(registry.stats.savedOccurrences, 1);
+    assert.equal(registry.stats.savedFiles, 1);
+    assert.equal(registry.stats.savedBytes, size);
+    assert.equal(registry.stats.inline, undefined);
+  }
 });
 
-test("小图规范化成 base64 data URL，不写入图片文件", () => {
-  const registry = core.createMarkdownMediaRegistry("1765867512345_aabbccdd");
+test("小图规范化成落盘的 PNG 字节，不以内嵌 Base64 形式进入 Markdown", () => {
+  const folder = "1765867512345_aabbccdd";
+  const registry = core.createMarkdownMediaRegistry(folder);
   const source = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E";
   const media = core.registerMarkdownImage(registry, source);
-  assert.equal(media.inline, true);
-  assert.ok(media.src.startsWith("data:image/svg+xml;base64,"));
-  assert.match(media.src, /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/);
-  assert.equal(Object.keys(registry.files).length, 0);
-  assert.equal(new TextDecoder().decode(core.parseDataUrl(media.src).bytes), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  assert.equal(media.src, `../pic/${folder}/001.svg`);
+  assert.deepEqual(Buffer.from(registry.files["001.svg"]), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'));
+  assert.equal(registry.stats.savedFiles, 1);
+  assert.equal(registry.nextIndex, 1);
 });
 
 test("大图按 MIME 生成扩展名、同图去重、不同图递增命名", () => {
@@ -85,16 +77,17 @@ test("大图按 MIME 生成扩展名、同图去重、不同图递增命名", ()
   assert.equal(registry.nextIndex, 2);
 });
 
-test("小图重复出现仍分别内嵌，不计入文件", () => {
-  const registry = core.createMarkdownMediaRegistry("1_aaaaaaaa");
+test("同一帖子内相同的小图只写一份文件，多次引用指向同一路径", () => {
+  const folder = "1_aaaaaaaa";
+  const registry = core.createMarkdownMediaRegistry(folder);
   const small = dataUrl("image/gif", bytesOfSize(500, [0x47, 0x49, 0x46, 0x38]));
   const first = core.registerMarkdownImage(registry, small);
   const second = core.registerMarkdownImage(registry, small);
-  assert.equal(first.inline, true);
-  assert.equal(second.inline, true);
-  assert.equal(registry.stats.inline, 2);
-  assert.equal(registry.stats.inlineBytes, 1000);
-  assert.equal(registry.stats.savedFiles, 0);
+  assert.equal(first.src, `../pic/${folder}/001.gif`);
+  assert.equal(second.src, first.src);
+  assert.equal(registry.stats.savedOccurrences, 2);
+  assert.equal(registry.stats.savedFiles, 1);
+  assert.equal(Object.keys(registry.files).length, 1);
 });
 
 test("远程地址、非图片 data URL、损坏 data URL 返回 null 并计入失败", () => {
@@ -169,6 +162,7 @@ test("prepare 只创建 md，写入大图时才按需创建 pic 与帖子子目�
   assert.deepEqual(result, {
     mdFilename: "我的_帖子.md",
     postFolderName: "1765867512345_abcdef12",
+    directoryNames: { md: "md", pic: "pic", emoji: "emoji" },
     mdPath: "md/我的_帖子.md",
     picPath: "pic/1765867512345_abcdef12",
     imageFiles: ["001.png"],
@@ -189,6 +183,7 @@ test("没有大图时只写 md，不创建 pic 或空帖子子目录", async () 
   assert.deepEqual(result, {
     mdFilename: "小图帖.md",
     postFolderName: "",
+    directoryNames: { md: "md", pic: "pic", emoji: "emoji" },
     mdPath: "md/小图帖.md",
     picPath: "",
     imageFiles: [],
@@ -229,7 +224,6 @@ test("表情按内容指纹统一写入 emoji/，重复引用与跨帖子再次�
   assert.equal(registry.stats.emojiOccurrences, 3);
   assert.equal(registry.stats.emojiFiles, 2);
   assert.equal(registry.stats.emojiBytes, 800);
-  assert.equal(registry.stats.inline, 0);
   assert.equal(Object.keys(registry.files).length, 0);
   assert.equal(core.registerMarkdownEmoji(registry, "data:image/png;base64,%%%"), null);
   assert.equal(registry.stats.failed, 1);
@@ -267,11 +261,10 @@ test("表情按内容指纹统一写入 emoji/，重复引用与跨帖子再次�
   assert.equal(root.directories.get("md").files.size, 2);
 });
 
-test("大于 100 KB 的表情仍进入公共 emoji/ 而不是 pic/，普通大图规则不受影响", () => {
+test("大于 100 KB 的表情也进入公共 emoji/ 而不是 pic/，普通图片规则不受影响", () => {
   const registry = core.createMarkdownMediaRegistry("1_aaaaaaaa");
   const largeEmoji = core.registerMarkdownEmoji(registry, dataUrl("image/webp", bytesOfSize(110000, [0x52, 0x49, 0x46, 0x46])));
   assert.match(largeEmoji.src, /^\.\.\/emoji\/emoji-[0-9a-f]{32}\.webp$/);
-  assert.equal(largeEmoji.inline, false);
   assert.equal(Object.keys(registry.files).length, 0);
   assert.equal(Object.keys(registry.emojiFiles).length, 1);
   assert.equal(registry.stats.emojiBytes, 110000);
@@ -419,4 +412,74 @@ test("resolveUniqueMarkdownFilename 会跳过被同名文件夹占用的名字",
   md.directories.set("同名.md", new FakeDirectoryHandle("同名.md", md));
   md.files.set("同名 (2).md", new FakeFileHandle("同名 (2).md", md));
   assert.equal(await core.resolveUniqueMarkdownFilename(md, "同名.md"), "同名 (3).md");
+});
+
+test("目录名默认值与合法性校验：允许中文和空格，拒绝路径、非法字符、保留名与重名", () => {
+  assert.deepEqual(core.normalizeDirectoryNames({}), { md: "md", pic: "pic", emoji: "emoji" });
+  assert.deepEqual(core.normalizeDirectoryNames({ md: "  ", pic: "", emoji: null }), { md: "md", pic: "pic", emoji: "emoji" });
+  assert.deepEqual(core.normalizeDirectoryNames({ md: " 笔记 ", pic: "图片 库", emoji: "表情" }), { md: "笔记", pic: "图片 库", emoji: "表情" });
+  for (const bad of ["a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "a\u0000b", ".", "..", "name.", "CON", "con.txt", "Nul", "COM1", "LPT9"]) {
+    assert.throws(() => core.normalizeDirectoryName(bad, "md", "图片"), /目录名/);
+  }
+  assert.throws(() => core.normalizeDirectoryName("a".repeat(65), "md", "图片"), /不能超过/);
+  assert.equal(core.normalizeDirectoryName("a".repeat(64), "md", "图片").length, 64);
+  assert.throws(() => core.normalizeDirectoryNames({ md: "Docs", pic: "docs" }), /不能相同/);
+  assert.throws(() => core.normalizeDirectoryNames({ pic: "md" }), /不能相同/);
+  assert.throws(() => core.normalizeDirectoryNames({ emoji: "PIC" }), /不能相同/);
+});
+
+test("自定义目录名作用于 Markdown 相对引用并真实写入自定义目录", async () => {
+  const folder = "1765867512345_a1b2c3d4";
+  const names = { md: "笔记", pic: "图库", emoji: "表情" };
+  const registry = core.createMarkdownMediaRegistry(folder, { pic: names.pic, emoji: names.emoji });
+  const small = core.registerMarkdownImage(registry, dataUrl("image/png", bytesOfSize(300)));
+  const large = core.registerMarkdownImage(registry, dataUrl("image/jpeg", bytesOfSize(120000, [0xff, 0xd8, 0xff, 0xe0])));
+  const emoji = core.registerMarkdownEmoji(registry, dataUrl("image/gif", bytesOfSize(280, [0x47, 0x49, 0x46, 0x38])));
+  assert.equal(small.src, `../图库/${folder}/001.png`);
+  assert.equal(large.src, `../图库/${folder}/002.jpg`);
+  assert.equal(emoji.src, `../表情/emoji-${emoji.fileName.slice(6, 38)}.gif`);
+
+  const root = new FakeDirectoryHandle("根目录");
+  const target = await core.prepareMarkdownExportTarget(root, {
+    baseName: "自定义目录",
+    directoryNames: names,
+    now: 1765867512345,
+    randomHex: () => "a1b2c3d4",
+  });
+  assert.deepEqual(target.directoryNames, names);
+  assert.deepEqual([...root.directories.keys()], ["笔记"]);
+  const result = await core.writeMarkdownExport(target, {
+    markdown: "# 自定义\n",
+    mediaFiles: registry.files,
+    emojiFiles: registry.emojiFiles,
+  });
+  assert.deepEqual([...root.directories.keys()].sort(), ["图库", "笔记", "表情"].sort());
+  assert.equal(root.directories.has("md"), false);
+  assert.equal(root.directories.has("pic"), false);
+  assert.equal(root.directories.has("emoji"), false);
+  assert.equal(result.mdPath, "笔记/自定义目录.md");
+  assert.equal(result.picPath, `图库/${folder}`);
+  assert.equal(result.emojiPath, "表情");
+  assert.equal(root.directories.get("笔记").files.get("自定义目录.md").content, "# 自定义\n");
+  assert.deepEqual([...root.directories.get("图库").directories.keys()], [folder]);
+  assert.deepEqual([...root.directories.get("图库").directories.get(folder).files.keys()], ["001.png", "002.jpg"]);
+  assert.equal(root.directories.get("表情").files.size, 1);
+  assert.ok(root.directories.get("表情").files.has(emoji.fileName));
+});
+
+test("自定义目录名非法或与同名文件冲突时拒绝写入，不产生半成品", async () => {
+  const root = new FakeDirectoryHandle();
+  await assert.rejects(
+    core.prepareMarkdownExportTarget(root, { baseName: "非法", directoryNames: { pic: "../escape" } }),
+    /图片目录名/
+  );
+  assert.equal(root.directories.size, 0);
+  const root2 = new FakeDirectoryHandle();
+  root2.files.set("图库", new FakeFileHandle("图库", root2));
+  await assert.rejects(
+    core.prepareMarkdownExportTarget(root2, { baseName: "占用", directoryNames: { md: "笔记", pic: "图库", emoji: "表情" } }),
+    (error) => error.code === "LAYOUT_PATH_BLOCKED" && /“图库”已被同名文件占用/.test(error.message)
+  );
+  assert.equal(root2.directories.has("笔记"), true);
+  assert.equal(root2.directories.has("表情"), false);
 });

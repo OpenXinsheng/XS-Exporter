@@ -1,8 +1,8 @@
 {
   "name": "xinsheng-markdown-exporter",
-  "version": "2.1.2",
+  "version": "3.0.0",
   "private": true,
-  "description": "基于 xinsheng-exporter 的心声帖子 Markdown 目录版导出扩展",
+  "description": "心声帖子 Markdown 导出助手：Markdown 与图片本地导出扩展",
   "scripts": {
     "test": "node tests/core.test.js && node tests/markdown.test.js && node tests/e2e.test.js",
     "test:unit": "node tests/core.test.js && node tests/markdown.test.js",

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "心声 Markdown 导出助手",
-  "version": "2.1.2",
-  "description": "心声帖子导出助手的 Markdown 专用升级版：自定义根目录，md/ 存 Markdown，pic/ 按帖子存大图，小图 Base64 内嵌。",
+  "version": "3.0.0",
+  "description": "心声帖子 Markdown 导出助手：只导出 Markdown 与图片，表情跨帖复用、其余图片全部落盘，目录名与文件名可自定义，右下角单一固定下载按钮。",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -14,9 +14,6 @@
   ],
   "host_permissions": [
     "https://xinsheng.huawei.com/*",
-    "https://xinsheng-image.huawei.com/*",
-    "https://imss-video.huawei.com/*",
-    "https://imss-video-sz.huawei.com/*",
     "https://*/*"
   ],
   "background": {
@@ -28,18 +25,7 @@
         "https://xinsheng.huawei.com/next/detail/*"
       ],
       "js": [
-        "page-bridge.js"
-      ],
-      "run_at": "document_start",
-      "world": "MAIN"
-    },
-    {
-      "matches": [
-        "https://xinsheng.huawei.com/next/detail/*"
-      ],
-      "js": [
         "exporter-core.js",
-        "vendor/fflate.min.js",
         "vendor/turndown.js",
         "vendor/turndown-plugin-gfm.js",
         "content.js"
@@ -53,7 +39,6 @@
   ],
   "action": {
     "default_title": "心声 Markdown 导出助手",
-    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
