@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>心声帖子导出助手</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      width: 320px; margin: 0; padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #f7f9fb; color: #1f2937;
+    }
+    @media (prefers-color-scheme: dark) { body { background:#15171b; color:#e5e7eb; } }
+    .card { border: 1px solid rgba(148,163,184,.28); border-radius: 16px; padding: 14px; background: rgba(255,255,255,.82); box-shadow: 0 8px 24px rgba(15,23,42,.08); }
+    @media (prefers-color-scheme: dark) { .card { background: rgba(31,41,55,.7); box-shadow: 0 8px 24px rgba(0,0,0,.25); } }
+    h1 { font-size: 15px; margin: 0 0 4px; }
+    .sub { color: #64748b; font-size: 12px; margin-bottom: 14px; line-height: 1.5; }
+    @media (prefers-color-scheme: dark) { .sub { color:#94a3b8; } }
+    label { display:block; font-size: 12px; font-weight: 700; margin: 10px 0 6px; color:#475569; }
+    @media (prefers-color-scheme: dark) { label { color:#cbd5e1; } }
+    select, .fn-input {
+      width: 100%; height: 34px; border-radius: 10px; border: 1px solid rgba(148,163,184,.55);
+      background: rgba(255,255,255,.9); color: inherit; padding: 0 10px; outline: none; box-sizing: border-box;
+      font-family: 'SF Mono', 'Cascadia Code', Menlo, monospace; font-size: 12px;
+    }
+    @media (prefers-color-scheme: dark) { select, .fn-input { background:#111827; border-color:#334155; } }
+    .fn-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .fn-badge {
+      display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+      border-radius: 999px; border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca;
+      font-size: 11px; font-weight: 600; cursor: pointer; user-select: none;
+      transition: transform .1s, background .1s;
+    }
+    .fn-badge:hover { transform: translateY(-1px); background: #e0e7ff; }
+    .fn-badge:active { transform: scale(.95); }
+    @media (prefers-color-scheme: dark) {
+      .fn-badge { background:#1e1b4b; border-color:#3730a3; color:#a5b4fc; }
+      .fn-badge:hover { background:#312e81; }
+    }
+    .fn-preview { margin-top: 6px; font-size: 11px; color: #64748b; word-break: break-all; }
+    @media (prefers-color-scheme: dark) { .fn-preview { color:#94a3b8; } }
+    .toggle-row {
+      display:flex; align-items:center; justify-content:space-between; gap:12px;
+      margin-top:12px; padding:10px 11px; border:1px solid rgba(148,163,184,.35);
+      border-radius:12px; background:rgba(248,250,252,.72);
+    }
+    @media (prefers-color-scheme: dark) { .toggle-row { background:rgba(15,23,42,.45); border-color:#334155; } }
+    .toggle-copy { min-width:0; }
+    .toggle-title { font-size:12px; font-weight:700; color:#475569; }
+    .toggle-desc { margin-top:3px; font-size:11px; line-height:1.4; color:#64748b; }
+    @media (prefers-color-scheme: dark) { .toggle-title { color:#cbd5e1; } .toggle-desc { color:#94a3b8; } }
+    .switch { position:relative; display:inline-flex; flex:0 0 auto; width:42px; height:24px; margin:0; cursor:pointer; }
+    .switch input { position:absolute; opacity:0; width:1px; height:1px; }
+    .switch-slider { position:absolute; inset:0; border-radius:999px; background:#cbd5e1; transition:.18s ease; box-shadow:inset 0 0 0 1px rgba(100,116,139,.22); }
+    .switch-slider::after { content:""; position:absolute; width:18px; height:18px; left:3px; top:3px; border-radius:50%; background:#fff; box-shadow:0 1px 4px rgba(15,23,42,.25); transition:.18s ease; }
+    .switch input:checked + .switch-slider { background:#6366f1; }
+    .switch input:checked + .switch-slider::after { transform:translateX(18px); }
+    .switch input:focus-visible + .switch-slider { outline:3px solid rgba(99,102,241,.25); outline-offset:2px; }
+    .field-help { margin-top:5px; color:#64748b; font-size:11px; line-height:1.45; }
+    @media (prefers-color-scheme: dark) { .field-help { color:#94a3b8; } }
+    .fn-input:disabled, select:disabled { opacity:.58; cursor:not-allowed; }
+    .status { margin-top: 12px; color:#059669; font-size: 12px; min-height: 18px; }
+    .directory-row { margin-top:10px; padding:10px 11px; border:1px solid rgba(148,163,184,.35); border-radius:12px; background:rgba(248,250,252,.72); }
+    @media (prefers-color-scheme: dark) { .directory-row { background:rgba(15,23,42,.45); border-color:#334155; } }
+    .directory-name { font-size:11px; color:#64748b; line-height:1.45; overflow-wrap:anywhere; }
+    @media (prefers-color-scheme: dark) { .directory-name { color:#94a3b8; } }
+    .directory-actions { display:flex; gap:7px; margin-top:8px; }
+    .action-btn { border:1px solid #c7d2fe; border-radius:999px; background:#eef2ff; color:#4338ca; padding:5px 10px; font-size:11px; font-weight:600; cursor:pointer; }
+    .action-btn:hover { background:#e0e7ff; }
+    .action-btn.secondary { border-color:rgba(148,163,184,.45); background:transparent; color:#64748b; }
+    .action-btn:disabled { opacity:.5; cursor:not-allowed; }
+    @media (prefers-color-scheme: dark) { .action-btn { background:#1e1b4b; border-color:#3730a3; color:#a5b4fc; } .action-btn.secondary { border-color:#334155; color:#94a3b8; } }
+    .hint { margin-top: 12px; padding: 9px 10px; border-radius: 12px; background:#ecfeff; color:#0369a1; font-size:12px; line-height:1.45; border:1px solid #bae6fd; }
+    @media (prefers-color-scheme: dark) { .hint { background:#082f49; color:#7dd3fc; border-color:#075985; } }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>心声帖子导出助手</h1>
+    <div class="sub">导出格式、保存位置与文件外观配置。设置会在下次导出时生效。</div>
+
+    <label for="themeColor">主题色</label>
+    <select id="themeColor">
+      <option value="indigo">清新靛蓝</option>
+      <option value="sky">天空蓝</option>
+      <option value="teal">青绿</option>
+      <option value="rose">樱花粉</option>
+      <option value="peach">蜜桃橘</option>
+      <option value="gold">琥珀金</option>
+      <option value="cherry">樱桃红</option>
+      <option value="slate">石墨灰</option>
+    </select>
+
+    <label for="appearance">导出外观</label>
+    <select id="appearance">
+      <option value="system">跟随系统</option>
+      <option value="light">浅色</option>
+      <option value="dark">深色</option>
+    </select>
+
+    <label for="exportMode">导出模式</label>
+    <select id="exportMode">
+      <option value="full">全量模式</option>
+      <option value="compact">精简模式</option>
+    </select>
+    <div class="field-help">全量模式保留 API 数据及页面补充信息；精简模式仅导出 API 可获取的信息，不导出徽章、用户主页链接等页面补充内容。</div>
+
+    <label for="exportFormat">导出格式</label>
+    <select id="exportFormat">
+      <option value="html">HTML</option>
+      <option value="markdown">Markdown（完全离线 ZIP）</option>
+      <option value="both">HTML + Markdown</option>
+    </select>
+    <div class="field-help">Markdown 会与图片、表情、视频封面及已导出视频一起打包，文件内不依赖在线多媒体地址。</div>
+
+    <div class="toggle-row">
+      <div class="toggle-copy">
+        <div class="toggle-title">下载附件压缩包</div>
+        <div class="toggle-desc">自动下载正文、评论和楼中楼中的附件，并生成“（附件）.zip”。</div>
+      </div>
+      <label class="switch" for="downloadAttachments" title="是否下载附件压缩包">
+        <input type="checkbox" id="downloadAttachments" />
+        <span class="switch-slider" aria-hidden="true"></span>
+      </label>
+    </div>
+
+    <div class="toggle-row">
+      <div class="toggle-copy">
+        <div class="toggle-title">导出视频</div>
+        <div class="toggle-desc">开启：通过 API 下载并完整内嵌；关闭：仅保留视频封面。</div>
+      </div>
+      <label class="switch" for="exportVideo" title="是否导出完整视频">
+        <input type="checkbox" id="exportVideo" />
+        <span class="switch-slider" aria-hidden="true"></span>
+      </label>
+    </div>
+
+    <label for="videoMaxSizeMB">视频跳过保护（MB）</label>
+    <input class="fn-input" type="number" id="videoMaxSizeMB" min="1" max="4096" step="10" inputmode="numeric" />
+    <div class="field-help">开启完整视频导出时，超过该大小的视频会自动跳过并仅保留封面。默认 100MB。</div>
+
+    <label for="filenamePattern">文件名模板</label>
+    <input class="fn-input" type="text" id="filenamePattern" spellcheck="false" placeholder="$title" />
+    <div class="fn-badges">
+      <span class="fn-badge" data-var="$uuid">$uuid</span>
+      <span class="fn-badge" data-var="$title">$title</span>
+      <span class="fn-badge" data-var="$date">$date</span>
+      <span class="fn-badge" data-var="$time">$time</span>
+      <span class="fn-badge" data-var="$author">$author</span>
+    </div>
+    <div class="fn-preview" id="fnPreview"></div>
+
+    <label>保存位置（帖子页设置）</label>
+    <div class="directory-row">
+      <div class="directory-name" id="directoryName">正在读取目录配置…</div>
+      <div class="directory-actions">
+        <button class="action-btn" id="chooseDirectory" type="button">请在帖子页右下角 ⚙ 设置</button>
+        <button class="action-btn secondary" id="clearDirectory" type="button" hidden>使用默认位置</button>
+      </div>
+    </div>
+
+    <div class="status" id="status"></div>
+    <div class="hint">插件只在心声帖子详情页生效：<br>https://xinsheng.huawei.com/next/detail/*</div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+{
+  "manifest_version": 3,
+  "name": "心声帖子导出助手",
+  "version": "1.55",
+  "description": "心声帖子导出助手：支持 HTML、完全离线 Markdown、附件压缩包、指定保存目录、阅读者本地水贴过滤及多媒体内嵌。",
+  "icons": {},
+  "permissions": [
+    "storage",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://xinsheng.huawei.com/*",
+    "https://xinsheng-image.huawei.com/*",
+    "https://imss-video.huawei.com/*",
+    "https://imss-video-sz.huawei.com/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://xinsheng.huawei.com/next/detail/*"
+      ],
+      "js": [
+        "page-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://xinsheng.huawei.com/next/detail/*"
+      ],
+      "js": [
+        "vendor/fflate.min.js",
+        "vendor/turndown.js",
+        "vendor/turndown-plugin-gfm.js",
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "file:///*"
+      ],
+      "js": [
+        "reader.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    }
+  ],
+  "action": {
+    "default_title": "心声帖子导出助手",
+    "default_popup": "popup.html"
+  }
+}
