@@ -1,6 +1,6 @@
 {
   "name": "xinsheng-markdown-exporter",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "private": true,
   "description": "基于 xinsheng-exporter 的心声帖子 Markdown 目录版导出扩展",
   "scripts": {

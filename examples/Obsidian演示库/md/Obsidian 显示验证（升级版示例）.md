@@ -2,7 +2,7 @@
 
 **作者：** 示例作者 · **发布时间：** 2026-12-16 10:00
 **原文链接：** <https://xinsheng.huawei.com/next/detail/demo>
-**阅读：** 128 · **点赞：** 16 · **点踩：** 0 · **评论：** 1 · **导出时间：** 2026/12/16 18:56:50
+**阅读：** 128 · **点赞：** 16 · **点踩：** 0 · **评论：** 1 · **导出时间：** 2026/12/16 19:19:44
 
 ## 正文
 
@@ -41,8 +41,8 @@
 
 ## 回帖
 
-示例评论者 · 2楼 · 2026-12-16 10:05 · 点赞 3 · 回复 1  
-评论区的表情统一存入公共 emoji/ 目录： <img src="../emoji/emoji-9f06a5de51ab8fba40d4dcecac7a5936.png" alt="微笑" width="16" height="16" style="width:1em;height:1em;max-width:none;vertical-align:-0.15em;display:inline-block;" />
+1. 示例评论者 · 2楼 · 2026-12-16 10:05 · 点赞 3 · 回复 1  
+    评论区的表情统一存入公共 emoji/ 目录： <img src="../emoji/emoji-9f06a5de51ab8fba40d4dcecac7a5936.png" alt="微笑" width="16" height="16" style="width:1em;height:1em;max-width:none;vertical-align:-0.15em;display:inline-block;" />
 
-> 示例回复者 · 2026-12-16 10:06 · 点赞 1  
-> 楼中楼回复也保留在 Markdown 中。
+    1. 示例回复者 · 2026-12-16 10:06 · 点赞 1  
+        楼中楼回复也保留在 Markdown 中。

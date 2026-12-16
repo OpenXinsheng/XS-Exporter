@@ -225,10 +225,11 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   assert.ok(md.includes("- 评论附件\\.txt"));
   assert.equal(md.includes("压缩包"), false);
 
-  // 回帖不再使用列表圆点和粗体用户名；点赞/点踩用文字计数，元信息与正文用硬换行紧邻。
-  assert.ok(md.includes('置顶 · 李四 · 2楼 · 2026-12-16 11:00 · 点赞 3 · 回复 1  \n评论 <img src="../emoji/'));
-  assert.ok(md.includes('> 王五 · 2026-12-16 11:05 · 点赞 1  \n> 楼中楼\n>\n> ![楼中楼大图]'));
-  assert.ok(md.includes('> > 赵六 · 2026-12-16 11:06  \n> > 回复的回复也要缩进显示。'));
+  // 05｜编号楼层：一级评论是有序列表 1./2./3.，子回复和回复的回复继续嵌套有序列表。
+  // 不再有粗体用户名、列表圆点或引用块竖线；点赞/点踩用文字计数，元信息与正文硬换行紧邻。
+  assert.ok(md.includes('1. 置顶 · 李四 · 2楼 · 2026-12-16 11:00 · 点赞 3 · 回复 1  \n    评论 <img src="../emoji/'));
+  assert.ok(md.includes('    1. 王五 · 2026-12-16 11:05 · 点赞 1  \n        楼中楼\n\n        ![楼中楼大图]'));
+  assert.ok(md.includes('        1. 赵六 · 2026-12-16 11:06  \n            回复的回复也要缩进显示。'));
   assert.equal(md.includes("**李四**"), false);
   assert.equal(md.includes("**王五**"), false);
   assert.equal(md.includes("**赵六**"), false);
@@ -243,9 +244,12 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   assert.equal(md.includes("> **回帖：**"), false);
   assert.ok(md.endsWith("\n"));
   assert.equal(md.endsWith("---\n"), false);
-  // 回复用引用块缩进，回复的回复再嵌套一层引用块。
-  assert.match(md, /\n> 王五 · [^\n]+  \n> 楼中楼\n>\n> !\[楼中楼大图\]/);
-  assert.match(md, /\n> > 赵六 · [^\n]+  \n> > 回复的回复也要缩进显示。/);
+  // 嵌套层级：3 级有序列表分别缩进 0 / 4 / 8 个空格，正文再缩进 4 个空格。
+  assert.match(md, /\n1\. 置顶 · 李四 · [^\n]+  \n    评论 </);
+  assert.match(md, /\n    1\. 王五 · [^\n]+  \n        楼中楼\n\n        !\[楼中楼大图\]/);
+  assert.match(md, /\n        1\. 赵六 · [^\n]+  \n            回复的回复也要缩进显示。/);
+  assert.equal(md.includes("> 王五"), false);
+  assert.equal(md.includes("> > 赵六"), false);
 
   // 所有保存图片的链接从 md/ 出发解析后，都落在 pic/<帖子子目录>/ 且在文件清单中。
   const relativeSources = Array.from(md.matchAll(/!\[[^\]]*\]\((\.\.\/pic\/[^)]+)\)/g), (match) => match[1]);
@@ -263,6 +267,48 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   const resolvedEmoji = path.posix.normalize(path.posix.join("md", emojiSrc));
   assert.equal(resolvedEmoji, `emoji/${emojiNames[0]}`);
   assert.ok(result.emojiFiles[emojiNames[0]] instanceof Uint8Array);
+});
+
+test("编号楼层：同级显式递增，子回复各自从 1. 开始，元信息与正文紧邻", () => {
+  const data = {
+    post: { title: "编号", contentHtml: "<p>正文</p>" },
+    comments: [
+      {
+        author: "甲",
+        floor: "2楼",
+        time: "2026-12-16 10:00",
+        likeCount: "1",
+        replyCount: "2",
+        contentHtml: "<p>甲的评论</p>",
+        childComments: [
+          { author: "乙", time: "2026-12-16 10:01", likeCount: "1", contentHtml: "<p>乙的回复</p>" },
+          {
+            author: "丙",
+            time: "2026-12-16 10:02",
+            contentHtml: "<p>丙的回复</p>",
+            childComments: [
+              { author: "丁", time: "2026-12-16 10:03", contentHtml: "<p>丁的回复</p>" },
+            ],
+          },
+        ],
+      },
+      { author: "戊", floor: "3楼", time: "2026-12-16 10:04", contentHtml: "<p>戊的评论</p>" },
+    ],
+  };
+  const result = core.buildMarkdown(data, {
+    baseName: "编号",
+    postFolderName: FOLDER,
+    document: dom.window.document,
+    createTurndownService,
+  });
+  const md = result.markdown;
+  assert.ok(md.includes("1. 甲 · 2楼 · 2026-12-16 10:00 · 点赞 1 · 回复 2  \n    甲的评论"));
+  assert.ok(md.includes("    1. 乙 · 2026-12-16 10:01 · 点赞 1  \n        乙的回复"));
+  assert.ok(md.includes("    2. 丙 · 2026-12-16 10:02  \n        丙的回复"));
+  assert.ok(md.includes("        1. 丁 · 2026-12-16 10:03  \n            丁的回复"));
+  assert.ok(md.includes("\n2. 戊 · 3楼 · 2026-12-16 10:04  \n    戊的评论"));
+  assert.equal(md.includes("> "), false, "回帖不再使用引用块竖线");
+  assert.equal(md.includes("- 甲"), false, "回帖不使用圆点列表");
 });
 
 test("小图 Base64 只来自 data:image，Markdown 中内嵌数量正确", () => {

@@ -532,14 +532,17 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     assert.ok(markdown.includes("**演示视频**"));
     assert.ok(markdown.includes("视频简介"));
     assert.equal(markdown.split(`![大图](../pic/${firstFolder}/002.png)`).length - 1, 2, "同一张大图的两次引用应复用同一文件");
-    assert.match(markdown, /^评论者乙 · 2楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 点赞 5 · 回复 1  \n一级评论来了 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
-    assert.match(markdown, /^> 回复者丙 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 点赞 1  \n> 楼中楼回复 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
-    assert.match(markdown, /^评论者丁 · 3楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}  \n第二条评论 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
+    // 05｜编号楼层：显式写入同级序号（阅读视图与实时预览都显示正确）；子回复嵌套 4 空格。
+    assert.match(markdown, /^1\. 评论者乙 · 2楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 点赞 5 · 回复 1  \n    一级评论来了 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
+    assert.match(markdown, /^    1\. 回复者丙 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 点赞 1  \n        楼中楼回复 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
+    assert.match(markdown, /^2\. 评论者丁 · 3楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}  \n    第二条评论 <img src="\.\.\/emoji\/emoji-[0-9a-f]{32}\.png" alt="微笑"/m);
     assert.equal(markdown.includes("**评论者乙**"), false);
     assert.equal(markdown.includes("**回复者丙**"), false);
     assert.equal(markdown.includes("👍"), false);
     assert.equal(markdown.includes("- 评论者乙"), false);
     assert.equal(markdown.includes("- 回复者丙"), false);
+    assert.equal(markdown.includes("> 回复者丙"), false);
+    assert.equal(markdown.includes("> >"), false);
     assert.equal(markdown.includes("### 2楼"), false);
     assert.equal(markdown.includes("#### 回复"), false);
     assert.equal(markdown.includes("> **时间：**"), false);

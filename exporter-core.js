@@ -454,20 +454,23 @@
       const bodyParts = [offlineHtmlToMarkdown(comment?.contentHtml) || "（内容为空）"];
       const attachmentText = markdownAttachments(comment?.attachments, options.mergeAttachments);
       if (attachmentText) bodyParts.push(attachmentText);
-      // 元信息与正文之间用 Markdown 硬换行，不空行：它们同属一个段落，
-      // 避免“姓名/时间 → 正文”的间距明显大于正文到下一段/下一条回复。
-      const ownMarkdown = `${metaParts.join(" · ")}  \n${bodyParts.join("\n\n")}`;
-      const prefix = "> ".repeat(depth);
-      const blankPrefix = prefix.trimEnd();
-      const ownBlock = depth
-        ? ownMarkdown.split("\n").map((line) => (line ? `${prefix}${line}` : blankPrefix)).join("\n")
-        : ownMarkdown;
-      let block = ownBlock;
+      // 05｜编号楼层：每一级回复都用 Markdown 有序列表表达。写入明确的同级序号
+      // （1.、2.、3.…）而不是全部写 1.：Obsidian 阅读视图会自动编号，但实时预览
+      // 在未激活的列表项里会照抄源码，显式序号可让两种视图都显示正确楼层）。
+      // 元信息行以两个空格结尾形成硬换行，
+      // 正文所有行缩进到同一列表项的内部；多段正文、附件、表格也不会脱离该项。
+      const listIndent = "    ".repeat(depth);
+      const contentIndent = "    ".repeat(depth + 1);
+      const listNumber = Number.isSafeInteger(context?.number) && context.number > 0 ? context.number : 1;
+      const metaLine = `${listIndent}${listNumber}. ${metaParts.join(" · ")}  `;
+      const bodyLines = bodyParts.join("\n\n").split("\n").map((line) => (line ? `${contentIndent}${line}` : ""));
+      let block = [metaLine, ...bodyLines].join("\n");
       const children = Array.isArray(comment?.childComments) ? comment.childComments : [];
       if (children.length) {
-        // 子回复用引用块缩进（不再生成列表圆点或标题），回复的回复继续嵌套引用块。
-        const childSeparator = depth ? `\n${blankPrefix}\n` : "\n\n";
-        block += childSeparator + children.map((child) => renderCommentNode(child, depth + 1)).join(childSeparator);
+        // 子回复继续嵌套有序列表；回复的回复再嵌套一级，不再使用引用块竖线或列表圆点。
+        block += "\n\n" + children
+          .map((child, childIndex) => renderCommentNode(child, depth + 1, { number: childIndex + 1 }))
+          .join("\n\n");
       }
       return block;
     }
@@ -501,7 +504,9 @@
 
     const comments = Array.isArray(data?.comments) ? data.comments : [];
     if (comments.length) {
-      lines.push(comments.map((comment, index) => renderCommentNode(comment, 0, { index })).join("\n\n"), "");
+      lines.push(comments
+        .map((comment, index) => renderCommentNode(comment, 0, { index, number: index + 1 }))
+        .join("\n\n"), "");
     }
 
     const markdown = `${lines.join("\n").replace(/\n{4,}/g, "\n\n\n").trim()}\n`;
