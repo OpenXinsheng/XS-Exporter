@@ -2,6 +2,7 @@
   "use strict";
 
   const EXT_ID = "xs-post-exporter";
+  const MarkdownExport = globalThis.XinshengMarkdownExport;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const $ = (selector, root = document) => {
     try {
@@ -23,17 +24,17 @@
   };
 
   let exporting = false;
-  const SETTINGS_SCHEMA_VERSION = 3;
+  const SETTINGS_SCHEMA_VERSION = 4;
 
   const DEFAULT_EXPORT_OPTIONS = Object.freeze({
     themeColor: "indigo",
     appearance: "system",
     filenamePattern: "$title",
-    exportVideo: true,
+    exportVideo: false,
     exportMode: "full",
     videoMaxSizeMB: 100,
-    exportFormat: "html",
-    downloadAttachments: true,
+    exportFormat: "markdown",
+    downloadAttachments: false,
     useSelectedDirectory: false,
     selectedDirectoryName: "",
     directoryStorageMode: "",
@@ -182,12 +183,16 @@
           const values = { ...(items || {}) };
           const schemaVersion = Number(values.settingsSchemaVersion || 0);
           if (schemaVersion < SETTINGS_SCHEMA_VERSION) {
-            // v1.53 早期版本的默认值为 300MB；更新后将该旧默认值一次性迁移为 100MB。
-            // 其他已设置的阈值保持不变。
-            if (Number(values.videoMaxSizeMB) === 300) values.videoMaxSizeMB = 100;
+            // 升级版只导出 Markdown + 图片目录：关闭旧版 HTML、附件 ZIP 和完整视频，
+            // 并强制使用 Markdown 格式。保留导出模式、主题色、文件名模板等旧设置。
+            values.exportFormat = "markdown";
+            values.exportVideo = false;
+            values.downloadAttachments = false;
             values.settingsSchemaVersion = SETTINGS_SCHEMA_VERSION;
             chrome.storage.sync.set({
-              videoMaxSizeMB: normalizeVideoMaxSizeMB(values.videoMaxSizeMB),
+              exportFormat: "markdown",
+              exportVideo: false,
+              downloadAttachments: false,
               settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
             }, () => void chrome.runtime?.lastError);
           }
@@ -202,9 +207,9 @@
       })]);
       const merged = { ...DEFAULT_EXPORT_OPTIONS, ...(result || {}), ...(localResult || {}) };
       merged.exportMode = merged.exportMode === "compact" ? "compact" : "full";
-      merged.exportFormat = ["html", "markdown", "both"].includes(merged.exportFormat) ? merged.exportFormat : "html";
-      merged.exportVideo = merged.exportVideo !== false;
-      merged.downloadAttachments = merged.downloadAttachments !== false;
+      merged.exportFormat = "markdown";
+      merged.exportVideo = false;
+      merged.downloadAttachments = false;
       merged.useSelectedDirectory = merged.useSelectedDirectory === true;
       merged.videoMaxSizeMB = normalizeVideoMaxSizeMB(merged.videoMaxSizeMB);
       delete merged.settingsSchemaVersion;
@@ -350,9 +355,8 @@
   const STEP_DEFS = [
     { id: "parse",    label: "读取正文/投票" },
     { id: "comments", label: "抓取评论/楼中楼" },
-    { id: "images",   label: "内嵌头像/图片/表情" },
-    { id: "attachments", label: "下载并压缩附件" },
-    { id: "generate", label: "生成导出文件" },
+    { id: "images",   label: "抓取图片/表情/视频封面" },
+    { id: "generate", label: "生成 Markdown 并写入目录" },
     { id: "restore",  label: "恢复阅读位置" },
   ];
   // state: "pending" | "running" | "done" | "error"
@@ -374,7 +378,7 @@
     panel.className = "xs-exporter-progress";
     panel.innerHTML = `
       <div class="xs-prog-title"></div>
-      <div class="xs-prog-note">导出期间请保持当前帖子页面打开；选择固定目录后，文件会直接保存到该目录。</div>
+      <div class="xs-prog-note">导出期间请保持当前帖子页面打开；Markdown 写入根目录的 md/，大图写入 pic/ 下该帖子的独立子目录。</div>
       <div class="xs-prog-steps">${STEP_DEFS.map(s => `
         <div class="xs-step" data-id="${s.id}">
           <div class="xs-step-row">
@@ -7540,25 +7544,25 @@
     let warningMessage = "";
 
     try {
+      if (!MarkdownExport) throw new Error("Markdown 导出组件未加载，请重新加载扩展并刷新帖子页");
       const exportOptions = await getExportOptions();
       const pageDirectoryStatus = await getPageDirectoryStatus();
       if (pageDirectoryStatus.selected) {
-        exportOptions.useSelectedDirectory = true;
         exportOptions.selectedDirectoryName = pageDirectoryStatus.name || exportOptions.selectedDirectoryName || "";
         exportOptions.directoryStorageMode = "page";
         await savePageDirectoryFlags(true, pageDirectoryStatus.name || "");
       }
       const compactMode = isCompactExport(exportOptions);
-      if (exportOptions.useSelectedDirectory) {
-        if (!pageDirectoryStatus.selected || pageDirectoryStatus.permission !== "granted") {
-          const directoryLabel = pageDirectoryStatus.name || exportOptions.selectedDirectoryName || "已选择目录";
-          const message = pageDirectoryStatus.selected
-            ? `固定保存目录“${directoryLabel}”需要重新授权，请点击右下角齿轮，在帖子页导出设置中完成授权。为避免写错位置，本次不会回退到浏览器默认目录。`
-            : "旧版固定目录需要迁移，请点击右下角齿轮，在帖子页导出设置中重新选择目录。为避免写错位置，本次不会回退到浏览器默认目录。";
-          throw Object.assign(new Error(message), {
-            code: pageDirectoryStatus.selected ? "DIRECTORY_PERMISSION_REQUIRED" : "DIRECTORY_NOT_SELECTED",
-          });
-        }
+      if (!pageDirectoryStatus.selected || !pageDirectoryStatus.handle) {
+        throw Object.assign(new Error("尚未选择固定保存目录。请点击右下角齿轮，选择用于存放 md/ 与 pic/ 的根目录后再导出。"), {
+          code: "DIRECTORY_NOT_SELECTED",
+        });
+      }
+      if (pageDirectoryStatus.permission !== "granted") {
+        const directoryLabel = pageDirectoryStatus.name || exportOptions.selectedDirectoryName || "已选择目录";
+        throw Object.assign(new Error(`固定保存目录“${directoryLabel}”需要重新授权，请点击右下角齿轮，在帖子页导出设置中完成授权。为避免写错位置，本次不会回退到浏览器默认下载目录。`), {
+          code: "DIRECTORY_PERMISSION_REQUIRED",
+        });
       }
       setStepRunning("parse", compactMode ? "精简模式：通过 API 读取…" : "保存当前阅读位置…", 6);
       log(`开始解析帖子正文（${compactMode ? "精简模式，仅 API" : "全量模式，API 优先并保留页面补充"}）`);
@@ -7592,81 +7596,30 @@
       };
       const pattern = exportOptions.filenamePattern || "$title";
       const baseName = sanitizeFileName(pattern.replace(/\$(uuid|title|date|time|author)/g, (_, key) => fnVars[key] || ""));
-      const format = exportOptions.exportFormat || "html";
-      const exportHtml = format === "html" || format === "both";
-      const exportMarkdown = format === "markdown" || format === "both";
-      const allAttachments = collectAllAttachments(data);
-
-      if (exportOptions.downloadAttachments !== false && allAttachments.length) {
-        setStepRunning("attachments", `正在下载 0/${allAttachments.length}`, 0);
-        const attachmentZipName = `${baseName}（附件）.zip`;
-        let attachmentResult;
-        try {
-          // 主链路在心声页面同源环境中完成校验和下载，浏览器会自动携带当前登录态、
-          // Referer、Origin、User-Agent 与 Sec-Fetch-* 等禁止脚本手动伪造的请求头。
-          attachmentResult = await buildAndSaveAttachmentZipInPage(
-            allAttachments,
-            attachmentZipName,
-            exportOptions.useSelectedDirectory
-          );
-        } catch (pageError) {
-          log(`页面同源附件下载失败，切换扩展后台回退：${pageError?.message || pageError}`);
-          setStepProgress("attachments", "页面请求受阻，正在使用后台回退…", 8);
-          attachmentResult = await extensionMessage({
-            type: "XS_BUILD_ATTACHMENT_ZIP",
-            attachments: allAttachments,
-            filename: attachmentZipName,
-            useSelectedDirectory: false,
-            returnZipData: exportOptions.useSelectedDirectory,
-            pageUrl: location.href,
-            requestHeaders: buildAttachmentRequestHeaders("application/octet-stream,application/pdf,application/zip,*/*;q=0.8"),
-            previousFailures: Array.isArray(pageError?.failures) && pageError.failures.length
-              ? pageError.failures
-              : [`MAIN 页面附件下载：${pageError?.message || pageError}${pageError?.diagnostic ? `\n${pageError.diagnostic}` : ""}`],
-          });
-          if (attachmentResult?.ok && exportOptions.useSelectedDirectory && attachmentResult.dataBase64) {
-            await saveExportFile(attachmentZipName, base64ToUint8Array(attachmentResult.dataBase64), "application/zip", true);
-            attachmentResult = { ...attachmentResult, dataBase64: undefined };
-          }
-          if (!attachmentResult?.ok && pageError?.message) {
-            attachmentResult = { ...attachmentResult, error: `${pageError.message}；后台回退：${attachmentResult?.error || "失败"}` };
-          }
-        }
-        if (!attachmentResult?.ok) throw new Error(`附件压缩包生成失败：${attachmentResult?.error || "未知错误"}`);
-        const failed = Number(attachmentResult.failed || 0);
-        setStepDone("attachments", failed
-          ? `已保存 ${attachmentResult.saved || 0} 个，失败 ${failed} 个`
-          : `已保存 ${attachmentResult.saved || allAttachments.length} 个附件`);
-        if (failed) warningMessage += `附件有 ${failed} 个下载失败，详情已写入附件压缩包。\n`;
-      } else {
-        setStepDone("attachments", exportOptions.downloadAttachments === false ? "已关闭" : "无附件");
+      setStepRunning("generate", "创建 md/ 与 pic/ 目录…", 10);
+      // 保存目录是唯一的写入位置：根目录/md/<帖子>.md，大图位于
+      // 根目录/pic/<时间戳_随机ID>/<序号>.<扩展名>。目录句柄沿用原插件
+      // 在帖子页 IndexedDB 中的保存方式，不经过浏览器默认下载目录。
+      const target = await MarkdownExport.prepareMarkdownExportTarget(pageDirectoryStatus.handle, { baseName });
+      setStepProgress("generate", `目录已就绪，正在生成 Markdown 与图片…（${target.postFolderName}）`, 28);
+      const built = MarkdownExport.buildMarkdown(data, {
+        baseName,
+        postFolderName: target.postFolderName,
+        document,
+        createTurndownService,
+        mergeAttachments: (list) => mergeAttachmentLists(list || []),
+      });
+      setStepProgress("generate", `正在写入 Markdown 与 ${built.stats.savedFiles} 张大图…`, 58);
+      const writeResult = await MarkdownExport.writeMarkdownExport(target, {
+        markdown: built.markdown,
+        mediaFiles: built.mediaFiles,
+      });
+      setStepProgress("generate", `已保存 ${writeResult.mdPath}`, 100);
+      if (built.stats.failed > 0) {
+        warningMessage += `有 ${built.stats.failed} 张图片或封面未能抓取，Markdown 中已标注“未能离线保存”。\n`;
       }
-
-      setStepRunning("generate", "整理导出文件…", 15);
-      const savedFiles = [];
-      if (exportHtml) {
-        const html = buildExportHtml(data, exportOptions);
-        const filename = `${baseName}.html`;
-        await saveExportFile(filename, html, "text/html;charset=utf-8", exportOptions.useSelectedDirectory);
-        savedFiles.push(filename);
-        setStepProgress("generate", `HTML 已保存${exportMarkdown ? "，正在生成 Markdown…" : ""}`, exportMarkdown ? 55 : 90);
-      }
-      if (exportMarkdown) {
-        const offline = buildOfflineMarkdownZip(data, baseName);
-        const filename = `${baseName}（Markdown离线版）.zip`;
-        await saveExportFile(filename, offline.bytes, "application/zip", exportOptions.useSelectedDirectory);
-        savedFiles.push(filename);
-        setStepProgress("generate", `Markdown 离线包已保存 · ${offline.mediaCount} 个媒体文件`, 92);
-      }
-
-      const skippedLarge = Number(data.resourceStats?.videos?.skippedLarge || 0);
-      const videoLimitMB = normalizeVideoMaxSizeMB(data.resourceStats?.videos?.maxSizeMB ?? exportOptions.videoMaxSizeMB);
-      if (skippedLarge > 0) {
-        warningMessage += `为避免浏览器崩溃，已跳过 ${skippedLarge} 个超过 ${videoLimitMB}MB 的完整视频，并保留封面。\n`;
-      } else {
-        log(`导出文件已生成：一级评论 ${comments.length} 条`);
-      }
-      setStepDone("generate", `已保存 ${savedFiles.length + (exportOptions.downloadAttachments !== false && allAttachments.length ? 1 : 0)} 个文件`);
+      log(`Markdown 已导出：${writeResult.mdPath} · 内嵌 ${built.stats.inline} 张小图 · 保存 ${built.stats.savedFiles} 张大图至 ${writeResult.picPath} · 一级评论 ${comments.length} 条`);
+      setStepDone("generate", `md/${writeResult.mdFilename} · 内嵌 ${built.stats.inline} 张 · 大图 ${built.stats.savedFiles} 张`);
       exportSucceeded = true;
     } catch (err) {
       console.error(`[${EXT_ID}] export failed`, err, err?.stack || "");
@@ -7674,6 +7627,9 @@
         if (stepState[s.id] === "running") setStepError(s.id, err.message || String(err));
       }
       alert(`导出失败：${err.message || err}`);
+      if (["DIRECTORY_NOT_SELECTED", "DIRECTORY_PERMISSION_REQUIRED", "LAYOUT_PATH_BLOCKED"].includes(err?.code)) {
+        void openExportSettingsModal();
+      }
     } finally {
       releaseExportResourceCaches();
       try {
@@ -7701,10 +7657,8 @@
   }
 
   function exportOptionsSummary(options) {
-    const format = options.exportFormat === "both" ? "HTML + Markdown" : options.exportFormat === "markdown" ? "Markdown" : "HTML";
     const mode = options.exportMode === "compact" ? "精简模式" : "全量模式";
-    const attachments = options.downloadAttachments === false ? "不下载附件" : "下载附件";
-    return `${format} · ${mode} · ${attachments}；其他选项仍可在插件图标中修改。`;
+    return `仅导出 Markdown · ${mode} · 小图（≤100 KB）内嵌，大图保存到 pic/；文件名、模式和主题色可在插件图标中修改。`;
   }
 
   async function refreshExportSettingsModal() {
@@ -7713,32 +7667,24 @@
     const nameElement = modal.querySelector('[data-role="directory-name"]');
     const detailElement = modal.querySelector('[data-role="directory-detail"]');
     const chooseButton = modal.querySelector('[data-role="choose-directory"]');
-    const clearButton = modal.querySelector('[data-role="clear-directory"]');
     const summaryElement = modal.querySelector('[data-role="options-summary"]');
     try {
       const [status, options] = await Promise.all([getPageDirectoryStatus(), getExportOptions()]);
       summaryElement.textContent = exportOptionsSummary(options);
       detailElement.classList.remove("is-error");
       if (status.selected) {
-        nameElement.textContent = `固定目录：${status.name || "已选择目录"}`;
+        nameElement.textContent = `保存根目录：${status.name || "已选择目录"}`;
         detailElement.textContent = status.permission === "granted"
-          ? "帖子页已获得写入权限，所有导出文件会直接保存到此目录。"
-          : "目录权限已失效，请重新授权；未授权前不会回退到浏览器默认目录。";
+          ? "已获得写入权限。自动使用其下的 md/ 与 pic/：Markdown 存入 md/，大图存入 pic/ 下该帖子的独立子目录。请把这个根目录作为 Obsidian 库打开（或让库包含它）。"
+          : "目录写入权限已失效，请重新授权；未授权前不会导出，也不会改写浏览器默认下载目录。";
         detailElement.classList.toggle("is-error", status.permission !== "granted");
-        chooseButton.textContent = status.permission === "granted" ? "重新选择目录" : "重新授权目录";
-        clearButton.hidden = false;
+        chooseButton.textContent = status.permission === "granted" ? "更换保存根目录" : "重新授权目录";
         await savePageDirectoryFlags(true, status.name || "");
-      } else if (options.useSelectedDirectory) {
-        nameElement.textContent = "旧版固定目录需要迁移";
-        detailElement.textContent = "请在这里重新选择一次目录；迁移前不会把文件写入浏览器默认位置。";
-        detailElement.classList.add("is-error");
-        chooseButton.textContent = "选择固定目录";
-        clearButton.hidden = false;
       } else {
-        nameElement.textContent = "浏览器默认下载位置";
-        detailElement.textContent = "选择固定目录后，该设置会供所有心声帖子共用。";
-        chooseButton.textContent = "选择固定目录";
-        clearButton.hidden = true;
+        nameElement.textContent = "尚未选择保存根目录";
+        detailElement.textContent = "请选择一个自定义目录作为根目录（推荐直接选择 Obsidian 库根目录）。导出时会自动创建 md/ 与 pic/；未选择前不能导出。";
+        detailElement.classList.add("is-error");
+        chooseButton.textContent = "选择保存根目录";
       }
     } catch (error) {
       nameElement.textContent = "目录配置读取失败";
@@ -7776,18 +7722,18 @@
     modal.innerHTML = `
       <div class="xs-export-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="${EXT_ID}-settings-title">
         <div class="xs-export-settings-head">
-          <h2 class="xs-export-settings-title" id="${EXT_ID}-settings-title">帖子页导出设置</h2>
+          <h2 class="xs-export-settings-title" id="${EXT_ID}-settings-title">Markdown 导出设置</h2>
           <button type="button" class="xs-export-settings-close" data-role="close-settings" aria-label="关闭">×</button>
         </div>
-        <div class="xs-export-settings-label">保存位置</div>
+        <div class="xs-export-settings-label">保存根目录</div>
         <div class="xs-export-directory-card">
           <div class="xs-export-directory-name" data-role="directory-name">正在读取目录配置…</div>
           <div class="xs-export-directory-detail" data-role="directory-detail"></div>
           <div class="xs-export-directory-actions">
-            <button type="button" class="xs-export-settings-btn-primary" data-role="choose-directory">选择固定目录</button>
-            <button type="button" class="xs-export-settings-btn-secondary" data-role="clear-directory" hidden>使用浏览器默认位置</button>
+            <button type="button" class="xs-export-settings-btn-primary" data-role="choose-directory">选择保存根目录</button>
           </div>
         </div>
+        <p class="xs-export-settings-layout">目录结构：<code>md/帖子标题.md</code> · <code>pic/时间戳_随机ID/图片</code><br>≤100 KB 图片直接内嵌 Markdown；大图以 <code>../pic/…</code> 相对路径引用。</p>
         <p class="xs-export-settings-summary" data-role="options-summary"></p>
         <div class="xs-export-settings-message" role="status"></div>
         <div class="xs-export-settings-footer">
@@ -7807,23 +7753,9 @@
       try {
         const result = await chooseOrAuthorizePageDirectory();
         await refreshExportSettingsModal();
-        setExportSettingsMessage(result.reauthorized ? "固定目录已重新授权。" : "固定保存目录已更新。");
+        setExportSettingsMessage(result.reauthorized ? "保存根目录已重新授权。" : "保存根目录已更新；所有心声帖子共用此目录。");
       } catch (error) {
         if (error?.name !== "AbortError") setExportSettingsMessage(error?.message || "选择目录失败", true);
-      } finally {
-        button.disabled = false;
-      }
-    });
-    modal.querySelector('[data-role="clear-directory"]')?.addEventListener("click", async (event) => {
-      const button = event.currentTarget;
-      button.disabled = true;
-      setExportSettingsMessage("");
-      try {
-        await clearPageDirectorySelection();
-        await refreshExportSettingsModal();
-        setExportSettingsMessage("已改用浏览器默认下载位置。");
-      } catch (error) {
-        setExportSettingsMessage(error?.message || "清除目录失败", true);
       } finally {
         button.disabled = false;
       }

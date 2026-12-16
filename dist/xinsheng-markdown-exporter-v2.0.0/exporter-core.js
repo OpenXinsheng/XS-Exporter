@@ -1,0 +1,589 @@
+(function initXinshengMarkdownExport(globalScope) {
+  "use strict";
+
+  // 图片按“实际二进制字节数”分流：≤100 KB 内嵌，>100 KB 写入 pic/。
+  // 这里使用 1024 字节为 1 KB，即 100 KB = 102,400 字节。
+  const IMAGE_INLINE_LIMIT_KB = 100;
+  const IMAGE_INLINE_LIMIT_BYTES = IMAGE_INLINE_LIMIT_KB * 1024;
+  const MD_DIR_NAME = "md";
+  const PIC_DIR_NAME = "pic";
+
+  const MIME_EXTENSIONS = Object.freeze({
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "image/svg+xml": "svg",
+    "image/avif": "avif",
+    "image/bmp": "bmp",
+    "image/apng": "apng",
+    "image/x-icon": "ico",
+    "image/vnd.microsoft.icon": "ico",
+  });
+
+  function extensionForMime(mime) {
+    const normalized = String(mime || "").split(";")[0].trim().toLowerCase();
+    return MIME_EXTENSIONS[normalized] || "bin";
+  }
+
+  function normalizeImageMime(mime) {
+    const normalized = String(mime || "").trim().toLowerCase();
+    return /^image\/[a-z0-9][a-z0-9.+-]*$/.test(normalized) ? normalized : "";
+  }
+
+  function bytesToBase64(bytes) {
+    const chunkSize = 0x8000;
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function toBase64DataUrl(mime, bytes) {
+    return `data:${mime};base64,${bytesToBase64(bytes)}`;
+  }
+
+  // 兼容 base64 与百分号编码的 data URL；返回原始 MIME 和解码后的真实字节。
+  function parseDataUrl(dataUrl) {
+    const match = /^data:([^,]*),([\s\S]*)$/i.exec(String(dataUrl || ""));
+    if (!match) return null;
+    const metaParts = match[1].split(";");
+    let isBase64 = false;
+    if (metaParts.length && metaParts[metaParts.length - 1].trim().toLowerCase() === "base64") {
+      metaParts.pop();
+      isBase64 = true;
+    }
+    const mime = String(metaParts.shift() || "application/octet-stream").trim().toLowerCase()
+      || "application/octet-stream";
+    try {
+      if (isBase64) {
+        const binary = atob(match[2].replace(/\s+/g, ""));
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+        return { mime, bytes, base64: true };
+      }
+      return { mime, bytes: new TextEncoder().encode(decodeURIComponent(match[2])), base64: false };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function assertPostFolderName(name) {
+    const value = String(name || "");
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) {
+      throw new Error("帖子图片子目录名包含不支持的字符");
+    }
+    return value;
+  }
+
+  function assertSafeAssetName(name) {
+    const value = String(name || "");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) {
+      throw new Error(`图片文件名不合法：${value || "（空）"}`);
+    }
+    return value;
+  }
+
+  function createMarkdownMediaRegistry(postFolderName) {
+    const folder = assertPostFolderName(postFolderName);
+    return {
+      postFolderName: folder,
+      files: Object.create(null),
+      byDataUrl: new Map(),
+      nextIndex: 0,
+      stats: {
+        inline: 0,
+        inlineBytes: 0,
+        savedOccurrences: 0,
+        savedFiles: 0,
+        savedBytes: 0,
+        failed: 0,
+      },
+    };
+  }
+
+  // 返回 Markdown 中应使用的 src：
+  // - 小图：规范化后的 data:image/...;base64,...（不落盘）
+  // - 大图：../pic/<帖子子目录>/<序号>.<扩展名>（相对 md/ 下的 Markdown 文件）
+  // - 无法解码或不是图片：null，由调用方写入原插件的“未能离线保存”提示。
+  function registerMarkdownImage(registry, dataUrl) {
+    if (!registry || typeof registry !== "object" || !registry.files || !registry.stats) {
+      throw new TypeError("无效的 Markdown 图片登记器");
+    }
+    const source = typeof dataUrl === "string" ? dataUrl : "";
+    const parsed = source.startsWith("data:") ? parseDataUrl(source) : null;
+    const imageMime = parsed ? normalizeImageMime(parsed.mime) : "";
+    if (!parsed || !imageMime) {
+      registry.stats.failed += 1;
+      return null;
+    }
+
+    if (parsed.bytes.length <= IMAGE_INLINE_LIMIT_BYTES) {
+      registry.stats.inline += 1;
+      registry.stats.inlineBytes += parsed.bytes.length;
+      return { inline: true, src: toBase64DataUrl(imageMime, parsed.bytes) };
+    }
+
+    registry.stats.savedOccurrences += 1;
+    const existing = registry.byDataUrl.get(source);
+    if (existing) return existing;
+
+    const index = ++registry.nextIndex;
+    const fileName = `${String(index).padStart(3, "0")}.${extensionForMime(imageMime)}`;
+    const src = `../${PIC_DIR_NAME}/${registry.postFolderName}/${fileName}`;
+    const entry = { inline: false, src, fileName, bytes: parsed.bytes.length };
+    registry.files[fileName] = parsed.bytes;
+    registry.byDataUrl.set(source, entry);
+    registry.stats.savedFiles += 1;
+    registry.stats.savedBytes += parsed.bytes.length;
+    return entry;
+  }
+
+  function escapeMarkdownInline(value) {
+    return String(value ?? "").replace(/([\\`*_{}\[\]()#+.!|>~-])/g, "\\$1").replace(/\r?\n/g, " ").trim();
+  }
+
+  function markdownMeta(label, value) {
+    if (value === "" || value == null) return "";
+    return `> **${label}：** ${escapeMarkdownInline(value)}`;
+  }
+
+  function mergeAttachmentsForMarkdown(attachments) {
+    const result = [];
+    const seen = new Set();
+    for (const raw of attachments || []) {
+      if (!raw) continue;
+      const filename = String(raw.filename || raw.fileName || raw.name || "").trim();
+      const id = raw.id == null ? "" : String(raw.id);
+      const url = String(raw.url || "");
+      const key = id ? `id:${id}` : url ? `url:${url}` : filename;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      result.push({ ...raw, filename: filename || "未命名附件" });
+    }
+    return result;
+  }
+
+  function markdownAttachments(attachments, mergeAttachments) {
+    const items = typeof mergeAttachments === "function"
+      ? (mergeAttachments(attachments || []) || [])
+      : mergeAttachmentsForMarkdown(attachments);
+    if (!items.length) return "";
+    // 本升级版只写 md/ 与 pic/，不生成附件 ZIP；保留原抓取到的附件名称，
+    // 但不写入“另见附件压缩包”这类会误导用户的文字。
+    return [
+      "**附件（仅列名称，未下载）：**",
+      ...items.map((item) => `- ${escapeMarkdownInline(item.filename || "未命名附件")}`),
+    ].join("\n");
+  }
+
+  function markdownStructuredFields(structuredFields) {
+    if (!structuredFields) return "";
+    const lines = [];
+    if (structuredFields.typeLabel) lines.push(`- **类型：** ${escapeMarkdownInline(structuredFields.typeLabel)}`);
+    if (structuredFields.deadline) lines.push(`- **截止时间：** ${escapeMarkdownInline(structuredFields.deadline)}`);
+    for (const field of structuredFields.fields || []) {
+      // 沿用原插件的清洗排除项：设备、附件、昵称、有效时间不作为结构化字段导出。
+      const label = String(field?.label || "").replace(/\s+/g, " ").trim().replace(/[：:]\s*$/, "");
+      if (["有效时间", "昵称", "附件", "设备"].includes(label)) continue;
+      lines.push(`- **${escapeMarkdownInline(field?.label || "信息")}：** ${escapeMarkdownInline(field?.value)}`);
+    }
+    return lines.join("\n");
+  }
+
+  function markdownActivity(activity) {
+    if (!activity) return "";
+    const parts = [];
+    if (activity.status) parts.push(`状态：${escapeMarkdownInline(activity.status)}`);
+    if (activity.deadline) parts.push(`${escapeMarkdownInline(activity.deadlineLabel || "报名结束时间")}：${escapeMarkdownInline(activity.deadline)}`);
+    if (activity.enrolledNumber != null || activity.limitNumber != null) {
+      parts.push(`活动名额：${activity.enrolledNumber ?? "—"}/${activity.limitNumber ?? "—"}`);
+    }
+    return parts.length ? `**活动报名：** ${parts.join("；")}` : "";
+  }
+
+  function markdownVote(vote) {
+    if (!vote?.items?.length) return "";
+    const lines = ["## 投票"];
+    for (const item of vote.items) {
+      lines.push(`### ${escapeMarkdownInline(item.title || `题目 ${item.index || ""}`)}`);
+      for (const option of item.options || []) {
+        const checked = option.checked ? "x" : " ";
+        const result = option.count || option.percent || "";
+        lines.push(`- [${checked}] ${escapeMarkdownInline(option.text)}${result ? ` — ${escapeMarkdownInline(result)}` : ""}`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  function sanitizeMarkdownBaseName(name) {
+    let cleaned = String(name || "心声帖子")
+      .replace(/[\\/:*?"<>|]/g, "_")
+      .replace(/[\u0000-\u001f\u007f]/g, "")
+      .replace(/[. ]+$/g, "")
+      .trim();
+    if (!cleaned || /^\.+$/.test(cleaned)) cleaned = "心声帖子";
+    if (/\.md$/i.test(cleaned)) cleaned = cleaned.slice(0, -3).replace(/[. ]+$/g, "").trim();
+    if (!cleaned) cleaned = "心声帖子";
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(cleaned)) cleaned = `_${cleaned}`;
+    if (cleaned.length > 160) cleaned = cleaned.slice(0, 160).replace(/[. ]+$/g, "").trim();
+    return cleaned || "心声帖子";
+  }
+
+  function buildMarkdownFilename(baseName) {
+    return `${sanitizeMarkdownBaseName(baseName)}.md`;
+  }
+
+  // 与 content.js 中 createTurndownService 的配置一致；由调用方传入工厂，
+  // 这样扩展内继续使用原 vendor/turndown*.js，Node 测试也能注入同一实现。
+  function buildMarkdown(data, options = {}) {
+    const doc = options.document || globalScope?.document;
+    if (!doc || typeof doc.createElement !== "function") throw new Error("生成 Markdown 需要 DOM document");
+    if (typeof options.createTurndownService !== "function") throw new Error("生成 Markdown 需要 Turndown 转换器");
+    // 清洗与 Markdown 转换使用一张惰性 HTML 文档：大图会被改写成
+    // ../pic/... 相对路径，若在正在浏览的页面文档中设置 img.src，浏览器会
+    // 误把相对路径当成心声站内地址发请求。惰性文档不会加载这些资源。
+    const inertDocument = doc.implementation && typeof doc.implementation.createHTMLDocument === "function"
+      ? doc.implementation.createHTMLDocument("")
+      : doc;
+    const postFolderName = assertPostFolderName(options.postFolderName);
+    const safeBase = sanitizeMarkdownBaseName(options.baseName || data?.post?.title || "心声帖子");
+    const registry = createMarkdownMediaRegistry(postFolderName);
+    const post = data?.post || {};
+
+    function offlineHtmlToMarkdown(html) {
+      if (!html) return "";
+      const box = inertDocument.createElement("div");
+      box.innerHTML = html;
+      box.querySelectorAll("script, style, iframe, object, embed").forEach((element) => element.remove());
+      box.querySelectorAll(".xs-attachment-reference, .attach-preview-container").forEach((element) => element.remove());
+
+      // 视频完整文件不属于图片；本升级版只保留封面，并让封面走同一套
+      // 100 KB 分流规则。这样 Markdown 不会内嵌体积很大的视频 data URL。
+      for (const card of Array.from(box.querySelectorAll(".xs-exported-video"))) {
+        const title = String(card.querySelector(".xs-video-title")?.textContent || "").replace(/\s+/g, " ").trim() || "视频";
+        const intro = String(card.querySelector(".xs-video-intro")?.textContent || "").replace(/\s+/g, " ").trim();
+        const warning = String(card.querySelector(".xs-video-warning")?.textContent || "").replace(/\s+/g, " ").trim();
+        const video = card.querySelector("video");
+        const poster = video?.getAttribute("poster") || card.querySelector(".xs-video-poster img")?.getAttribute("src") || "";
+        const replacement = inertDocument.createElement("div");
+        const titleNode = inertDocument.createElement("p");
+        const strong = inertDocument.createElement("strong");
+        strong.textContent = title;
+        titleNode.appendChild(strong);
+        replacement.appendChild(titleNode);
+
+        const media = poster ? registerMarkdownImage(registry, poster) : null;
+        if (media) {
+          const image = inertDocument.createElement("img");
+          // 必须用 setAttribute：image.src 属性会把相对路径解析成心声页面 URL。
+          image.setAttribute("src", media.src);
+          image.setAttribute("alt", `${title}封面`);
+          image.setAttribute("data-xs-markdown-asset", "done");
+          replacement.appendChild(image);
+        } else {
+          const missing = inertDocument.createElement("p");
+          missing.textContent = "[视频未能离线保存]";
+          replacement.appendChild(missing);
+        }
+        if (intro) {
+          const paragraph = inertDocument.createElement("p");
+          paragraph.textContent = intro;
+          replacement.appendChild(paragraph);
+        }
+        if (warning) {
+          const paragraph = inertDocument.createElement("p");
+          paragraph.textContent = warning;
+          replacement.appendChild(paragraph);
+        }
+        card.replaceWith(replacement);
+      }
+
+      for (const image of Array.from(box.querySelectorAll("img"))) {
+        if (image.getAttribute("data-xs-markdown-asset") === "done") continue;
+        const src = image.getAttribute("src") || "";
+        const media = registerMarkdownImage(registry, src);
+        if (media) {
+          image.setAttribute("src", media.src);
+          image.removeAttribute("srcset");
+          image.removeAttribute("data-original-src");
+          image.removeAttribute("data-srcset-first");
+          image.removeAttribute("data-xs-resolved-src");
+          image.setAttribute("data-xs-markdown-asset", "done");
+        } else {
+          const note = inertDocument.createTextNode(`[${image.getAttribute("alt") || "图片"}未能离线保存]`);
+          image.replaceWith(note);
+        }
+      }
+
+      box.querySelectorAll("source, video, audio").forEach((element) => element.remove());
+      const service = options.createTurndownService();
+      // 传 DOM 节点而不是 HTML 字符串：Turndown 会 cloneNode 后处理，
+      // 不会通过 DOMParser 重新解析而触发对 ../pic/... 的无效网络请求。
+      const markdown = service.turndown(box);
+      return markdown.replace(/\n{4,}/g, "\n\n\n").trim();
+    }
+
+    const lines = [`# ${escapeMarkdownInline(post.title || "心声帖子导出")}`, ""];
+    const meta = [
+      markdownMeta("作者", post.author),
+      markdownMeta("发布时间", post.publishTime),
+      post.url ? `> **原文链接：** <${String(post.url).replace(/>/g, "%3E")}>` : "",
+      markdownMeta("阅读", post.browseCount),
+      markdownMeta("点赞", post.likeCount || post.topicActions?.like),
+      markdownMeta("点踩", post.dislikeCount || post.topicActions?.dislike),
+      markdownMeta("评论", post.commentCount),
+      markdownMeta("导出时间", new Date().toLocaleString()),
+    ].filter(Boolean);
+    lines.push(...meta, "", "## 正文", "");
+    const structured = markdownStructuredFields(post.structuredFields);
+    if (structured) lines.push(structured, "");
+    lines.push(offlineHtmlToMarkdown(post.contentHtml) || "（正文为空）", "");
+    const postAttachments = markdownAttachments(post.attachments, options.mergeAttachments);
+    if (postAttachments) lines.push(postAttachments, "");
+    const activity = markdownActivity(post.activityRegistration);
+    if (activity) lines.push(activity, "");
+    const vote = markdownVote(post.vote);
+    if (vote) lines.push(vote, "");
+    lines.push("## 回帖", "");
+
+    for (let index = 0; index < (data?.comments || []).length; index++) {
+      const comment = data.comments[index];
+      const heading = comment.isPinned
+        ? ["置顶", comment.floor].filter(Boolean).join(" · ")
+        : (comment.floor || `${index + 1}楼`);
+      lines.push(`### ${escapeMarkdownInline(heading)} · ${escapeMarkdownInline(comment.author || "匿名用户")}`, "");
+      const commentMeta = [
+        markdownMeta("时间", comment.time),
+        markdownMeta("点赞", comment.likeCount),
+        markdownMeta("点踩", comment.dislikeCount),
+        markdownMeta("回帖", comment.replyCount),
+      ].filter(Boolean);
+      lines.push(...commentMeta, "", offlineHtmlToMarkdown(comment.contentHtml) || "（内容为空）", "");
+      const commentAttachments = markdownAttachments(comment.attachments, options.mergeAttachments);
+      if (commentAttachments) lines.push(commentAttachments, "");
+
+      for (let childIndex = 0; childIndex < (comment.childComments || []).length; childIndex++) {
+        const child = comment.childComments[childIndex];
+        lines.push(`#### 回复 ${childIndex + 1} · ${escapeMarkdownInline(child.author || "匿名用户")}`, "");
+        const childMeta = [
+          markdownMeta("时间", child.time),
+          markdownMeta("点赞", child.likeCount),
+          markdownMeta("点踩", child.dislikeCount),
+        ].filter(Boolean);
+        lines.push(...childMeta, "", offlineHtmlToMarkdown(child.contentHtml) || "（内容为空）", "");
+        const childAttachments = markdownAttachments(child.attachments, options.mergeAttachments);
+        if (childAttachments) lines.push(childAttachments, "");
+      }
+      lines.push("---", "");
+    }
+
+    const markdown = `${lines.join("\n").replace(/\n{4,}/g, "\n\n\n").trim()}\n`;
+    return {
+      filename: `${safeBase}.md`,
+      baseName: safeBase,
+      postFolderName,
+      markdown,
+      mediaFiles: registry.files,
+      stats: { ...registry.stats },
+    };
+  }
+
+  function defaultRandomHex(byteCount = 4) {
+    const bytes = new Uint8Array(byteCount);
+    if (globalScope?.crypto?.getRandomValues) globalScope.crypto.getRandomValues(bytes);
+    else for (let index = 0; index < byteCount; index++) bytes[index] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  // 子目录名严格为“毫秒时间戳_8位随机十六进制 ID”，例如 1765867512345_3f9a7c2d。
+  function buildPostFolderName(timestamp, randomId) {
+    const ts = Number(timestamp);
+    if (!Number.isSafeInteger(ts) || ts <= 0) throw new Error("帖子子目录的时间戳无效");
+    const id = String(randomId || "").toLowerCase();
+    if (!/^[0-9a-f]{8}$/.test(id)) throw new Error("帖子子目录的随机 ID 必须为 8 位十六进制字符");
+    return `${ts}_${id}`;
+  }
+
+  function isNotFoundError(error) {
+    return error?.name === "NotFoundError";
+  }
+
+  async function directoryEntryExists(directory, name) {
+    try {
+      await directory.getDirectoryHandle(name);
+      return true;
+    } catch (error) {
+      if (isNotFoundError(error)) return false;
+      if (error?.name === "TypeMismatchError") return true;
+      throw error;
+    }
+  }
+
+  async function createUniquePostFolderName(picDirectory, options = {}) {
+    const timestamp = options.now == null ? Date.now() : Number(options.now);
+    const randomHex = typeof options.randomHex === "function" ? options.randomHex : () => defaultRandomHex(4);
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const name = buildPostFolderName(timestamp, randomHex(4));
+      if (!(await directoryEntryExists(picDirectory, name))) return name;
+    }
+    throw new Error("无法生成不重复的图片子目录名");
+  }
+
+  async function getOrCreateLayoutDirectory(rootHandle, name) {
+    if (!rootHandle || typeof rootHandle.getDirectoryHandle !== "function") {
+      throw new TypeError("没有可写入的保存根目录");
+    }
+    try {
+      return await rootHandle.getDirectoryHandle(name, { create: true });
+    } catch (error) {
+      if (error?.name === "TypeMismatchError") {
+        const wrapped = new Error(`保存根目录中的“${name}”已被同名文件占用，请移走该文件或更换保存目录`);
+        wrapped.code = "LAYOUT_PATH_BLOCKED";
+        wrapped.cause = error;
+        throw wrapped;
+      }
+      throw error;
+    }
+  }
+
+  async function resolveUniqueMarkdownFilename(mdDirectory, desiredFilename) {
+    const safe = String(desiredFilename || "").trim() || "心声帖子.md";
+    const stem = safe.toLowerCase().endsWith(".md") ? safe.slice(0, -3) : safe;
+    const extension = ".md";
+    for (let index = 1; index < 10000; index++) {
+      const candidate = index === 1 ? `${stem}${extension}` : `${stem} (${index})${extension}`;
+      try {
+        await mdDirectory.getFileHandle(candidate);
+      } catch (error) {
+        if (isNotFoundError(error)) return candidate;
+        if (error?.name === "TypeMismatchError") continue;
+        throw error;
+      }
+    }
+    throw new Error("同名 Markdown 文件过多，无法生成新文件名");
+  }
+
+  async function prepareMarkdownExportTarget(rootHandle, options = {}) {
+    const mdDirectory = await getOrCreateLayoutDirectory(rootHandle, MD_DIR_NAME);
+    const picDirectory = await getOrCreateLayoutDirectory(rootHandle, PIC_DIR_NAME);
+    const desiredName = buildMarkdownFilename(options.baseName || "心声帖子");
+    const mdFilename = await resolveUniqueMarkdownFilename(mdDirectory, desiredName);
+    const postFolderName = await createUniquePostFolderName(picDirectory, options);
+    return { mdDirectory, picDirectory, mdFilename, postFolderName };
+  }
+
+  function toWritableBytes(value) {
+    if (value instanceof Uint8Array) return value;
+    if (typeof ArrayBuffer !== "undefined" && value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    if (Array.isArray(value)) return Uint8Array.from(value);
+    throw new TypeError("图片内容必须是字节数组");
+  }
+
+  async function writeFileViaHandle(directory, name, data, onFileOpened) {
+    const fileHandle = await directory.getFileHandle(name, { create: true });
+    if (typeof onFileOpened === "function") onFileOpened();
+    const writable = await fileHandle.createWritable();
+    try {
+      await writable.write(data);
+      await writable.close();
+    } catch (error) {
+      try { await writable.abort(); } catch (_) {}
+      throw error;
+    }
+    return fileHandle;
+  }
+
+  // 写入顺序：先图片，后 Markdown。任何一步失败都会尽量回滚本次写入，
+  // 避免留下引用不存在图片的 .md，或留下半套资源。
+  async function writeMarkdownExport(target, payload = {}) {
+    if (!target?.mdDirectory || !target?.picDirectory) throw new TypeError("导出目标尚未准备好");
+    const mdFilename = String(target.mdFilename || "");
+    if (!mdFilename || /[\\/]/.test(mdFilename)) throw new Error("Markdown 文件名不合法");
+    const postFolderName = assertPostFolderName(target.postFolderName);
+    if (typeof payload.markdown !== "string") throw new TypeError("Markdown 内容必须是字符串");
+    const mediaFiles = payload.mediaFiles || {};
+    const fileNames = Object.keys(mediaFiles).map(assertSafeAssetName);
+
+    let postDirectory = null;
+    let mdFileCreated = false;
+    const writtenImages = [];
+    try {
+      postDirectory = await target.picDirectory.getDirectoryHandle(postFolderName, { create: true });
+      for (const fileName of fileNames) {
+        // 文件句柄一旦创建就记入回滚清单：即使第一段写入失败，空文件也要被清掉，
+        // 否则帖子子目录会因残留的失败文件而无法删除。
+        await writeFileViaHandle(postDirectory, fileName, toWritableBytes(mediaFiles[fileName]), () => writtenImages.push(fileName));
+      }
+      const fileHandle = await target.mdDirectory.getFileHandle(mdFilename, { create: true });
+      mdFileCreated = true;
+      const writable = await fileHandle.createWritable();
+      try {
+        await writable.write(payload.markdown);
+        await writable.close();
+      } catch (error) {
+        try { await writable.abort(); } catch (_) {}
+        throw error;
+      }
+    } catch (error) {
+      const cleanupErrors = [];
+      if (mdFileCreated) {
+        try { await target.mdDirectory.removeEntry(mdFilename); } catch (cleanupError) {
+          if (!isNotFoundError(cleanupError)) cleanupErrors.push(cleanupError);
+        }
+      }
+      if (postDirectory) {
+        let allImagesRemoved = true;
+        for (const fileName of writtenImages) {
+          try { await postDirectory.removeEntry(fileName); } catch (cleanupError) {
+            if (!isNotFoundError(cleanupError)) {
+              cleanupErrors.push(cleanupError);
+              allImagesRemoved = false;
+            }
+          }
+        }
+        if (allImagesRemoved) {
+          try { await target.picDirectory.removeEntry(postFolderName); } catch (cleanupError) {
+            if (!isNotFoundError(cleanupError)) cleanupErrors.push(cleanupError);
+          }
+        }
+      }
+      if (error && typeof error === "object") error.cleanupErrors = cleanupErrors;
+      throw error;
+    }
+
+    return {
+      mdFilename,
+      postFolderName,
+      mdPath: `${MD_DIR_NAME}/${mdFilename}`,
+      picPath: `${PIC_DIR_NAME}/${postFolderName}`,
+      imageFiles: writtenImages.slice(),
+      imageCount: writtenImages.length,
+    };
+  }
+
+  const api = Object.freeze({
+    IMAGE_INLINE_LIMIT_KB,
+    IMAGE_INLINE_LIMIT_BYTES,
+    MD_DIR_NAME,
+    PIC_DIR_NAME,
+    parseDataUrl,
+    extensionForMime,
+    createMarkdownMediaRegistry,
+    registerMarkdownImage,
+    buildMarkdown,
+    sanitizeMarkdownBaseName,
+    buildMarkdownFilename,
+    buildPostFolderName,
+    createUniquePostFolderName,
+    resolveUniqueMarkdownFilename,
+    prepareMarkdownExportTarget,
+    writeMarkdownExport,
+  });
+
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  if (globalScope) globalScope.XinshengMarkdownExport = api;
+})(typeof globalThis !== "undefined" ? globalThis : this);

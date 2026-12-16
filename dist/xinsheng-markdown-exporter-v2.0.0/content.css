@@ -1,0 +1,270 @@
+/* ════════════════════════════════════════════════════════════
+   心声帖子导出助手 v1.55 — 注入页面样式
+   中性灰底 + 靛蓝点缀，适配浅色 / 深色系统主题
+   ════════════════════════════════════════════════════════════ */
+
+:root {
+  /* 中性灰（底色/边框/文字） */
+  --xs-btn-bg:     linear-gradient(135deg,#6366f1 0%,#4f46e5 58%,#4338ca 100%);
+  --xs-btn-hover:  linear-gradient(135deg,#7378f5 0%,#5b52ed 58%,#4f46d7 100%);
+  --xs-btn-transition-from: var(--xs-btn-bg);
+  --xs-btn-shadow: rgba(79,70,229,.30);
+  --xs-panel-bg:   rgba(255,255,255,.97);
+  --xs-panel-bdr:  rgba(210,212,218,.7);
+  --xs-panel-shadow: 0 12px 40px rgba(0,0,0,.10), 0 2px 8px rgba(0,0,0,.06);
+  --xs-t1: #1c1e24;
+  --xs-t2: #5f6470;
+  --xs-t3: #9298a4;
+  /* 靛蓝点缀 */
+  --xs-ac:  #6366f1;   /* indigo-500 */
+  --xs-acs: #eef2ff;   /* indigo-50  */
+  --xs-acb: #c7d2fe;   /* indigo-200 */
+  --xs-acd: #4338ca;   /* indigo-700 */
+  /* 步骤状态 */
+  --xs-step-pend: rgba(0,0,0,.04);
+  --xs-step-run:  rgba(99,102,241,.10);
+  --xs-step-done: rgba(22,163,74,.08);
+  --xs-step-err:  rgba(220,38,38,.08);
+  --xs-pend-c: #9ca3af;
+  --xs-run-c:  #6366f1;
+  --xs-done-c: #16a34a;
+  --xs-err-c:  #dc2626;
+  --xs-bar-bg: rgba(99,102,241,.15);
+  --xs-bar-fill: linear-gradient(90deg,#6366f1,#818cf8);
+  /* 操作 pill */
+  --xs-pill-bg:  #f3f4f6;
+  --xs-pill-bdr: #d1d5db;
+  --xs-pill-c:   #374151;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --xs-btn-bg:     linear-gradient(135deg,#818cf8 0%,#6366f1 58%,#4f46e5 100%);
+    --xs-btn-hover:  linear-gradient(135deg,#929bf9 0%,#7378f5 58%,#5b52ed 100%);
+    --xs-btn-shadow: rgba(99,102,241,.34);
+    --xs-panel-bg:   rgba(28,30,36,.97);
+    --xs-panel-bdr:  rgba(55,58,65,.8);
+    --xs-panel-shadow: 0 12px 40px rgba(0,0,0,.36), 0 2px 8px rgba(0,0,0,.22);
+    --xs-t1: #e4e6ea;
+    --xs-t2: #9298a4;
+    --xs-t3: #5c626e;
+    --xs-ac:  #818cf8;   /* indigo-400 */
+    --xs-acs: #1e1b4b;   /* dark indigo tint */
+    --xs-acb: #3730a3;   /* indigo-800 as border */
+    --xs-acd: #a5b4fc;   /* indigo-300 */
+    --xs-step-pend: rgba(255,255,255,.04);
+    --xs-step-run:  rgba(129,140,248,.12);
+    --xs-step-done: rgba(74,222,128,.08);
+    --xs-step-err:  rgba(248,113,113,.10);
+    --xs-pend-c: #4b5563;
+    --xs-run-c:  #818cf8;
+    --xs-done-c: #4ade80;
+    --xs-err-c:  #f87171;
+    --xs-bar-bg: rgba(129,140,248,.18);
+    --xs-bar-fill: linear-gradient(90deg,#6366f1,#818cf8);
+    --xs-pill-bg:  #252830;
+    --xs-pill-bdr: #374151;
+    --xs-pill-c:   #d1d5db;
+  }
+}
+
+/* ── 浮动导出按钮 ────────────────────────────────────────── */
+.xs-exporter-root {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 2147483646;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: auto;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.xs-exporter-btn {
+  position: relative;
+  min-width: 82px; height: 40px;
+  padding: 0 18px; border: 1px solid rgba(255,255,255,.24); border-radius: 13px;
+  background: var(--xs-btn-bg);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 5px 14px var(--xs-btn-shadow), inset 0 1px 0 rgba(255,255,255,.20);
+  display: inline-flex; align-items: center; justify-content: center;
+  overflow: hidden; white-space: nowrap;
+  isolation: isolate;
+  transition: background .16s ease, transform .16s ease, box-shadow .42s ease, opacity .16s ease;
+}
+
+.xs-exporter-btn::before {
+  content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  border-radius: inherit; background: var(--xs-btn-transition-from); opacity: 0;
+}
+
+.xs-exporter-root.is-theme-transitioning .xs-exporter-btn::before {
+  animation: xs-button-theme-crossfade .56s cubic-bezier(.22,.8,.28,1) both;
+}
+
+.xs-exporter-label {
+  position: relative; z-index: 1; display: inline-block;
+  font-size: 13px; font-weight: 700; letter-spacing: .08em;
+  line-height: 1;
+}
+
+.xs-exporter-btn:hover,
+.xs-exporter-root.is-exporting .xs-exporter-btn {
+  background: var(--xs-btn-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px var(--xs-btn-shadow), inset 0 1px 0 rgba(255,255,255,.24);
+}
+
+.xs-exporter-btn:active { transform: translateY(0) scale(.97); }
+.xs-exporter-btn:disabled { cursor: not-allowed; opacity: .65; transform: none; }
+.xs-exporter-btn:focus-visible,
+.xs-exporter-settings-btn:focus-visible { outline: 3px solid rgba(99,102,241,.28); outline-offset: 2px; }
+
+@keyframes xs-button-theme-crossfade {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xs-exporter-root.is-theme-transitioning .xs-exporter-btn::before { animation: none; }
+}
+
+.xs-exporter-actions {
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px;
+  padding: 5px; border: 1px solid var(--xs-panel-bdr); border-radius: 18px;
+  background: var(--xs-panel-bg); box-shadow: 0 8px 28px rgba(15,23,42,.14), 0 2px 7px rgba(15,23,42,.08);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+}
+
+.xs-exporter-settings-btn {
+  width: 36px; height: 36px; padding: 0; border: 0; border-radius: 12px;
+  background: transparent; color: var(--xs-t2); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: none; font-size: 17px; line-height: 1;
+  transition: color .15s, border-color .15s, background .15s, transform .15s;
+}
+.xs-exporter-settings-btn:hover { color: var(--xs-acd); border-color: var(--xs-acb); background: var(--xs-acs); transform: translateY(-1px); }
+.xs-exporter-settings-btn:active { transform: translateY(0) scale(.96); }
+.xs-exporter-settings-btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+
+/* ── 帖子页导出设置 ──────────────────────────────────────── */
+.xs-export-settings-modal[hidden] { display: none !important; }
+.xs-export-settings-modal {
+  position: fixed; inset: 0; z-index: 2147483647;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(15,23,42,.52); backdrop-filter: blur(3px);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.xs-export-settings-dialog {
+  width: 440px; max-width: calc(100vw - 32px); padding: 20px; border-radius: 18px;
+  background: var(--xs-panel-bg); color: var(--xs-t1); border: 1px solid var(--xs-panel-bdr);
+  box-shadow: 0 22px 70px rgba(0,0,0,.28); font-size: 13px; line-height: 1.55;
+}
+.xs-export-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.xs-export-settings-title { margin: 0; font-size: 17px; font-weight: 750; color: var(--xs-t1); }
+.xs-export-settings-close { border: 0; background: transparent; color: var(--xs-t3); cursor: pointer; font-size: 22px; line-height: 1; padding: 2px 5px; }
+.xs-export-settings-label { margin-bottom: 7px; font-size: 12px; font-weight: 700; color: var(--xs-t2); }
+.xs-export-directory-card { padding: 12px 13px; border: 1px solid var(--xs-panel-bdr); border-radius: 12px; background: var(--xs-step-pend); }
+.xs-export-directory-name { color: var(--xs-t1); font-weight: 650; overflow-wrap: anywhere; }
+.xs-export-directory-detail { margin-top: 3px; color: var(--xs-t3); font-size: 11px; }
+.xs-export-directory-detail.is-error { color: var(--xs-err-c); }
+.xs-export-directory-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+.xs-export-settings-btn-secondary,
+.xs-export-settings-btn-primary {
+  min-height: 34px; padding: 0 13px; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 650;
+}
+.xs-export-settings-btn-secondary { border: 1px solid var(--xs-pill-bdr); background: var(--xs-pill-bg); color: var(--xs-pill-c); }
+.xs-export-settings-btn-primary { border: 1px solid var(--xs-ac); background: var(--xs-ac); color: #fff; }
+.xs-export-settings-btn-secondary:disabled,
+.xs-export-settings-btn-primary:disabled { opacity: .5; cursor: not-allowed; }
+.xs-export-settings-layout { margin: 12px 0 0; padding: 10px 11px; border-radius: 10px; background: var(--xs-acs); color: var(--xs-t2); font-size: 11px; line-height: 1.7; }
+.xs-export-settings-layout code { font-family: 'SF Mono', 'Cascadia Code', Menlo, monospace; font-size: 10.5px; color: var(--xs-acd); background: transparent; white-space: nowrap; }
+.xs-export-settings-summary { margin: 12px 0 0; color: var(--xs-t3); font-size: 11px; }
+.xs-export-settings-message { min-height: 19px; margin-top: 8px; color: var(--xs-done-c); font-size: 12px; }
+.xs-export-settings-message.is-error { color: var(--xs-err-c); }
+.xs-export-settings-footer { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--xs-panel-bdr); }
+
+@media (max-width: 520px) {
+  .xs-export-settings-modal { align-items: flex-end; padding: 12px; }
+  .xs-export-settings-dialog { width: 100%; border-radius: 18px; }
+}
+
+/* ── 步骤进度面板 ────────────────────────────────────────── */
+.xs-exporter-progress {
+  position: fixed; right: 22px; bottom: 126px; z-index: 2147483647;
+  width: 320px; max-width: calc(100vw - 44px);
+  padding: 14px 16px 12px;
+  border-radius: 16px;
+  background: var(--xs-panel-bg);
+  color: var(--xs-t1);
+  box-shadow: var(--xs-panel-shadow);
+  border: 1px solid var(--xs-panel-bdr);
+  font-size: 13px; line-height: 1.6;
+  backdrop-filter: blur(16px);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.xs-prog-title { font-weight: 700; font-size: 13px; margin-bottom: 10px; color: var(--xs-t1); }
+
+.xs-prog-note {
+  margin: 0 0 10px; padding: 7px 10px;
+  border: 1px solid var(--xs-panel-bdr); border-radius: 8px;
+  background: var(--xs-step-pend); color: var(--xs-t2); font-size: 12px; line-height: 1.45;
+}
+
+.xs-prog-steps { display: flex; flex-direction: column; gap: 4px; }
+.xs-step { border-radius: 8px; overflow: hidden; }
+
+.xs-step-row {
+  display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 8px;
+  padding: 7px 9px; border-radius: 8px;
+}
+
+.xs-step[data-state="pending"] .xs-step-row { background: var(--xs-step-pend); }
+.xs-step[data-state="running"] .xs-step-row { background: var(--xs-step-run); }
+.xs-step[data-state="done"]    .xs-step-row { background: var(--xs-step-done); }
+.xs-step[data-state="error"]   .xs-step-row { background: var(--xs-step-err); }
+
+.xs-step-icon { font-size: 12px; text-align: center; }
+.xs-step[data-state="pending"] .xs-step-icon { color: var(--xs-pend-c); }
+.xs-step[data-state="running"] .xs-step-icon { color: var(--xs-run-c); animation: xs-pulse 1.4s ease-in-out infinite; }
+.xs-step[data-state="done"]    .xs-step-icon { color: var(--xs-done-c); }
+.xs-step[data-state="error"]   .xs-step-icon { color: var(--xs-err-c); }
+
+@keyframes xs-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+
+.xs-step-label { font-size: 13px; font-weight: 500; color: var(--xs-t1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.xs-step-status { font-size: 11px; color: var(--xs-t3); white-space: nowrap; text-align: right; }
+.xs-step[data-state="done"]    .xs-step-status { color: var(--xs-done-c); }
+.xs-step[data-state="error"]   .xs-step-status { color: var(--xs-err-c); }
+.xs-step[data-state="running"] .xs-step-status { color: var(--xs-ac); }
+
+.xs-step-sub { padding: 2px 9px 7px; }
+.xs-step-bar { height: 3px; border-radius: 999px; background: var(--xs-bar-bg); overflow: hidden; margin-bottom: 3px; }
+.xs-step-bar span { display: block; width: 0%; height: 100%; border-radius: 999px; background: var(--xs-bar-fill); transition: width .3s ease; }
+.xs-step-detail { font-size: 11px; color: var(--xs-t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.xs-prog-actions { margin-top: 10px; display: flex; justify-content: flex-end; }
+.xs-prog-actions button {
+  border: 1px solid var(--xs-pill-bdr); border-radius: 999px;
+  background: var(--xs-pill-bg); color: var(--xs-pill-c);
+  padding: 3px 12px; font-size: 11px; cursor: pointer; font-weight: 500;
+  transition: opacity .15s;
+}
+.xs-prog-actions button:hover { opacity: .7; }
+
+/* ── 帖子状态 badge ──────────────────────────────────────── */
+.topic-title .xs-topic-status-badge { display:inline-flex; align-items:center; margin-right:8px; padding:2px 9px; border-radius:999px; font-size:13px; font-weight:700; line-height:20px; border:1px solid transparent; vertical-align:2px; }
+.topic-title .xs-topic-status-badge--voting { color:#92400e; background:#fffbeb; border-color:#fde68a; }
+.topic-title .xs-topic-status-badge--voted  { color:#1e40af; background:#eff6ff; border-color:#bfdbfe; }
+.topic-title .xs-topic-status-badge--ended  { color:#6b7280; background:#f9fafb; border-color:#e5e7eb; }
+.topic-title .xs-topic-status-badge--danger { color:#991b1b; background:#fef2f2; border-color:#fecaca; }
+.topic-title .xs-topic-status-badge--default{ color:var(--xs-acd); background:var(--xs-acs); border-color:var(--xs-acb); }
+
+/* ── 视频卡片 ────────────────────────────────────────────── */
+.xs-exported-video { margin:12px 0; padding:12px; border:1px solid #e5e6eb; border-radius:10px; background:#f9fafb; }
+.xs-video-player   { display:block; width:100%; max-width:720px; border-radius:8px; background:#111; }
+.xs-video-link-title { color:#6b7280; font-size:13px; align-self:center; }

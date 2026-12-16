@@ -1,0 +1,20 @@
+{
+  "name": "xinsheng-markdown-exporter",
+  "version": "2.0.0",
+  "private": true,
+  "description": "基于 xinsheng-exporter 的心声帖子 Markdown 目录版导出扩展",
+  "scripts": {
+    "test": "node tests/core.test.js && node tests/markdown.test.js && node tests/e2e.test.js",
+    "test:unit": "node tests/core.test.js && node tests/markdown.test.js",
+    "test:e2e": "node tests/e2e.test.js",
+    "build": "node scripts/build.mjs",
+    "demo": "node scripts/build-demo-vault.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0",
+    "playwright-core": "^1.66.0"
+  }
+}

@@ -180,6 +180,8 @@
 .xs-export-settings-btn-primary { border: 1px solid var(--xs-ac); background: var(--xs-ac); color: #fff; }
 .xs-export-settings-btn-secondary:disabled,
 .xs-export-settings-btn-primary:disabled { opacity: .5; cursor: not-allowed; }
+.xs-export-settings-layout { margin: 12px 0 0; padding: 10px 11px; border-radius: 10px; background: var(--xs-acs); color: var(--xs-t2); font-size: 11px; line-height: 1.7; }
+.xs-export-settings-layout code { font-family: 'SF Mono', 'Cascadia Code', Menlo, monospace; font-size: 10.5px; color: var(--xs-acd); background: transparent; white-space: nowrap; }
 .xs-export-settings-summary { margin: 12px 0 0; color: var(--xs-t3); font-size: 11px; }
 .xs-export-settings-message { min-height: 19px; margin-top: 8px; color: var(--xs-done-c); font-size: 12px; }
 .xs-export-settings-message.is-error { color: var(--xs-err-c); }

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>心声 Markdown 导出助手</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f7fb;
+      --card: rgba(255,255,255,.9);
+      --card-border: rgba(148,163,184,.28);
+      --text: #1e293b;
+      --muted: #64748b;
+      --faint: #94a3b8;
+      --field: rgba(255,255,255,.92);
+      --field-border: rgba(148,163,184,.55);
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+      --accent-border: #c7d2fe;
+      --accent-text: #4338ca;
+      --code-bg: rgba(99,102,241,.08);
+      --ok: #059669;
+      --line: rgba(148,163,184,.24);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111318;
+        --card: rgba(27,31,40,.94);
+        --card-border: rgba(71,85,105,.62);
+        --text: #e5e9f0;
+        --muted: #9aa7ba;
+        --faint: #728096;
+        --field: #141923;
+        --field-border: #334155;
+        --accent: #818cf8;
+        --accent-soft: rgba(49,46,129,.55);
+        --accent-border: #4338ca;
+        --accent-text: #c7d2fe;
+        --code-bg: rgba(129,140,248,.12);
+        --ok: #34d399;
+        --line: rgba(71,85,105,.6);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      width: 356px; margin: 0; padding: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background:
+        radial-gradient(130px 100px at 100% 0%, rgba(99,102,241,.15), transparent 70%),
+        var(--bg);
+      color: var(--text);
+    }
+    .card {
+      border: 1px solid var(--card-border); border-radius: 18px; padding: 15px;
+      background: var(--card); box-shadow: 0 10px 30px rgba(15,23,42,.1);
+      backdrop-filter: blur(12px);
+    }
+    @media (prefers-color-scheme: dark) { .card { box-shadow: 0 12px 34px rgba(0,0,0,.32); } }
+    .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; }
+    .brand-mark {
+      display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+      width: 36px; height: 36px; border-radius: 11px; color: #fff; font-size: 15px; font-weight: 800;
+      background: linear-gradient(135deg, #6366f1, #4338ca); box-shadow: 0 5px 14px rgba(67,56,202,.3);
+    }
+    .brand-copy { min-width: 0; }
+    h1 { font-size: 15px; line-height: 1.35; margin: 0; letter-spacing: -.01em; }
+    .version { margin-top: 2px; font-size: 10px; color: var(--muted); }
+    .sub { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 0 0 11px; }
+    label { display: block; font-size: 12px; font-weight: 700; margin: 11px 0 6px; color: var(--muted); }
+    select, input[type="text"] {
+      width: 100%; height: 35px; border-radius: 10px; border: 1px solid var(--field-border);
+      background: var(--field); color: inherit; padding: 0 10px; outline: none;
+      font-family: "SF Mono", "Cascadia Code", Menlo, Consolas, monospace; font-size: 12px;
+    }
+    select:focus, input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99,102,241,.15); }
+    .field-help { margin-top: 5px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+    .fn-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .fn-badge {
+      display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+      border-radius: 999px; border: 1px solid var(--accent-border); background: var(--accent-soft); color: var(--accent-text);
+      font-family: "SF Mono", "Cascadia Code", Menlo, monospace; font-size: 10.5px; font-weight: 650; cursor: pointer; user-select: none;
+      transition: transform .1s, filter .1s;
+    }
+    .fn-badge:hover { transform: translateY(-1px); filter: brightness(.98); }
+    .fn-badge:active { transform: scale(.95); }
+    .fn-preview { margin-top: 6px; font-size: 11px; color: var(--muted); word-break: break-all; line-height: 1.5; }
+    .section-title { display: flex; align-items: center; gap: 6px; margin: 15px 0 7px; font-size: 11px; font-weight: 750; color: var(--muted); letter-spacing: .04em; }
+    .section-title::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+    .layout-card {
+      border: 1px solid var(--card-border); border-radius: 12px; background: var(--code-bg);
+      padding: 10px 11px; font-family: "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+      font-size: 10.5px; line-height: 1.8; color: var(--muted); white-space: pre; overflow-x: auto;
+    }
+    .layout-card b { color: var(--accent-text); font-weight: 700; }
+    .rules { margin: 8px 0 0; padding: 0; list-style: none; }
+    .rules li { position: relative; padding-left: 14px; margin-top: 5px; font-size: 11px; line-height: 1.55; color: var(--muted); }
+    .rules li::before { content: ""; position: absolute; left: 2px; top: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); opacity: .75; }
+    .rules code, .directory-name code { font-family: "SF Mono", "Cascadia Code", Menlo, monospace; font-size: 10.5px; color: var(--accent-text); }
+    .directory-row { padding: 10px 11px; border: 1px solid var(--card-border); border-radius: 12px; background: var(--code-bg); }
+    .directory-label { font-size: 10px; color: var(--muted); margin-bottom: 3px; }
+    .directory-name { font-size: 11.5px; line-height: 1.55; color: var(--text); overflow-wrap: anywhere; }
+    .directory-name.is-warning { color: #b45309; }
+    @media (prefers-color-scheme: dark) { .directory-name.is-warning { color: #fbbf24; } }
+    .directory-help { margin-top: 5px; font-size: 10.5px; line-height: 1.55; color: var(--muted); }
+    .status { margin-top: 10px; color: var(--ok); font-size: 11.5px; min-height: 18px; }
+    .footnote { margin-top: 5px; padding: 9px 10px; border-radius: 11px; border: 1px solid var(--accent-border); background: var(--accent-soft); color: var(--accent-text); font-size: 10.5px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">M↓</div>
+      <div class="brand-copy">
+        <h1>心声 Markdown 导出助手</h1>
+        <div class="version">v2.0.0 · 基于 xinsheng-exporter 的目录版升级</div>
+      </div>
+    </div>
+    <p class="sub">只导出 Markdown 与图片。沿用原插件的网页抓取和清洗逻辑，文件直接写入你指定的根目录。</p>
+
+    <label for="exportMode">导出模式</label>
+    <select id="exportMode">
+      <option value="full">全量模式</option>
+      <option value="compact">精简模式</option>
+    </select>
+    <div class="field-help">全量模式保留 API 数据及页面补充信息；精简模式仅使用 API 数据。</div>
+
+    <label for="themeColor">悬浮按钮主题色</label>
+    <select id="themeColor">
+      <option value="indigo">清新靛蓝</option>
+      <option value="sky">天空蓝</option>
+      <option value="teal">青绿</option>
+      <option value="rose">樱花粉</option>
+      <option value="peach">蜜桃橘</option>
+      <option value="gold">琥珀金</option>
+      <option value="cherry">樱桃红</option>
+      <option value="slate">石墨灰</option>
+    </select>
+
+    <label for="filenamePattern">Markdown 文件名模板</label>
+    <input type="text" id="filenamePattern" spellcheck="false" placeholder="$title" autocomplete="off" />
+    <div class="fn-badges">
+      <span class="fn-badge" data-var="$uuid">$uuid</span>
+      <span class="fn-badge" data-var="$title">$title</span>
+      <span class="fn-badge" data-var="$date">$date</span>
+      <span class="fn-badge" data-var="$time">$time</span>
+      <span class="fn-badge" data-var="$author">$author</span>
+    </div>
+    <div class="fn-preview" id="fnPreview"></div>
+
+    <div class="section-title">保存目录（在帖子页设置）</div>
+    <div class="directory-row">
+      <div class="directory-label">固定保存根目录</div>
+      <div class="directory-name" id="directoryName">正在读取目录配置…</div>
+      <div class="directory-help">打开心声帖子详情页，点击右下角 ⚙ 选择或更换根目录；同一心声域名下的帖子共用该目录。</div>
+    </div>
+
+    <div class="section-title">输出结构</div>
+    <div class="layout-card">&lt;根目录&gt;/
+├─ <b>md/</b>
+│  └─ 帖子标题.md
+└─ <b>pic/</b>
+   └─ 时间戳_随机ID/
+      ├─ 001.jpg   （仅 &gt;100 KB 的图片）
+      └─ 002.png</div>
+    <ul class="rules">
+      <li>实际图片字节数 <code>≤100 KB</code>（102,400 字节）：转为 Base64 内嵌到 Markdown，不存文件。</li>
+      <li><code>&gt;100 KB</code>：保存到 <code>pic/</code> 对应帖子子目录，Markdown 用 <code>../pic/…</code> 相对路径引用。</li>
+      <li>只生成 Markdown 与图片文件；不生成 HTML、ZIP 或附件文件，视频仅保留封面。</li>
+    </ul>
+
+    <div class="status" id="status" role="status"></div>
+    <div class="footnote">插件只在心声帖子详情页生效：<br>https://xinsheng.huawei.com/next/detail/*</div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
