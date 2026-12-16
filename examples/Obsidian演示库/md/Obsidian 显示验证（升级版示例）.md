@@ -1,13 +1,8 @@
 # Obsidian 显示验证（升级版示例）
 
-> **作者：** 示例作者
-> **发布时间：** 2026\-12\-16 10:00
-> **原文链接：** <https://xinsheng.huawei.com/next/detail/demo>
-> **阅读：** 128
-> **点赞：** 16
-> **点踩：** 0
-> **评论：** 1
-> **导出时间：** 2026/12/16 15:37:05
+**作者：** 示例作者 · **发布时间：** 2026-12-16 10:00
+**原文链接：** <https://xinsheng.huawei.com/next/detail/demo>
+**阅读：** 128 · **点赞：** 16 · **点踩：** 0 · **评论：** 1 · **导出时间：** 2026/12/16 18:22:03
 
 ## 正文
 
@@ -46,21 +41,10 @@
 
 ## 回帖
 
-### 2楼 · 示例评论者
+- **示例评论者** · 2楼 · 2026-12-16 10:05 · 👍 3 · 回复 1
 
-> **时间：** 2026\-12\-16 10:05
-> **点赞：** 3
-> **点踩：** 0
-> **回帖：** 1
+    评论区里的表情也内嵌：<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAVElEQVR42u3PMQ0AMAgAMGCImcTJR8UOkiY10Iz7TtRenV0ZiwkICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj8NzyeMxWPdPh5AAAAAElFTkSuQmCC" alt="微笑" width="16" height="16" style="width:1em;height:1em;max-width:none;vertical-align:-0.15em;display:inline-block;" />
 
-评论区里的表情也内嵌：![微笑](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAVElEQVR42u3PMQ0AMAgAMGCImcTJR8UOkiY10Iz7TtRenV0ZiwkICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj8NzyeMxWPdPh5AAAAAElFTkSuQmCC)
+    - **示例回复者** · 2026-12-16 10:06 · 👍 1
 
-#### 回复 1 · 示例回复者
-
-> **时间：** 2026\-12\-16 10:06
-> **点赞：** 1
-> **点踩：** 0
-
-楼中楼回复也保留在 Markdown 中。
-
----
+        楼中楼回复也保留在 Markdown 中。

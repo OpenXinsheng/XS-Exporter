@@ -65,6 +65,10 @@ const COVER_JPG = dataUrl("image/jpeg", bytesOfSize(120000, JPG_HEADER));
 const CHILD_WEBP = dataUrl("image/webp", bytesOfSize(105000, WEBP_HEADER));
 const SMALL_GIF = dataUrl("image/gif", bytesOfSize(300, GIF_HEADER));
 
+function expectedEmojiHtml(src, alt) {
+  return `<img src="${src}" alt="${alt}" width="16" height="16" style="width:1em;height:1em;max-width:none;vertical-align:-0.15em;display:inline-block;" />`;
+}
+
 function makeRichData() {
   return {
     post: {
@@ -115,7 +119,7 @@ function makeRichData() {
         likeCount: "3",
         dislikeCount: "0",
         replyCount: "1",
-        contentHtml: `<p>评论 <img src="${SMALL_GIF}" alt="微笑"></p>`,
+        contentHtml: `<p>评论 <img src="${SMALL_GIF}" alt="微笑" data-class="editor-emoji-insert" data-emoji-type="1"></p>`,
         attachments: [{ id: "a1", filename: "评论附件.txt" }],
         childComments: [
           {
@@ -125,6 +129,16 @@ function makeRichData() {
             dislikeCount: "0",
             contentHtml: `<p>楼中楼</p><p><img src="${CHILD_WEBP}" alt="楼中楼大图"></p>`,
             attachments: [],
+            childComments: [
+              {
+                author: "赵六",
+                time: "2026-12-16 11:06",
+                likeCount: "0",
+                dislikeCount: "0",
+                contentHtml: "<p>回复的回复也要缩进显示。</p>",
+                attachments: [],
+              },
+            ],
           },
         ],
       },
@@ -154,19 +168,18 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
 
   const md = result.markdown;
   assert.ok(md.startsWith("# 升级版 测试\n"));
-  assert.match(md, /> \*\*作者：\*\* 张三/);
-  // escapeMarkdownInline 沿用原插件：日期中的连字符会转义，Obsidian 正常显示原文。
-  assert.match(md, /> \*\*发布时间：\*\* 2026\\-12\\-16 10:00/);
-  assert.match(md, /> \*\*原文链接：\*\* <https:\/\/xinsheng\.huawei\.com\/next\/detail\/abc\?uuid=u1>/);
-  assert.match(md, /> \*\*阅读：\*\* 123/);
-  assert.match(md, /> \*\*点赞：\*\* 7/);
-  assert.match(md, /> \*\*评论：\*\* 2/);
+  assert.ok(md.includes("**作者：** 张三 · **发布时间：** 2026-12-16 10:00"));
+  assert.ok(md.includes("**原文链接：** <https://xinsheng.huawei.com/next/detail/abc?uuid=u1>"));
+  assert.match(md, /\*\*阅读：\*\* 123 · \*\*点赞：\*\* 7 · \*\*点踩：\*\* 0 · \*\*评论：\*\* 2 · \*\*导出时间：\*\* /);
+  assert.equal(md.includes("> **作者：**"), false);
   assert.match(md, /## 正文/);
   assert.match(md, /正文\*\*加粗\*\*与\[链接\]\(https:\/\/example\.com\/a\)，换行 {2}\n第二行。/);
 
-  // 小图：标准 Markdown 图片 + canonical base64，不写文件。
+  // 普通小图：标准 Markdown 图片 + canonical base64，不写文件。
   assert.ok(md.includes(`![小表情](${SMALL_PNG})`));
-  assert.ok(md.includes(`![微笑](${SMALL_GIF})`));
+  // 表情：内联 HTML 图片，宽高 1em，回退 16px，与正文字符同宽；不写文件。
+  assert.ok(md.includes(expectedEmojiHtml(SMALL_GIF, "微笑")));
+  assert.equal(md.includes(`![微笑](${SMALL_GIF})`), false);
   assert.equal(result.mediaFiles["001.png"], undefined);
   assert.equal(result.mediaFiles["002.gif"], undefined);
   assert.equal(result.mediaFiles["003.gif"], undefined);
@@ -186,7 +199,7 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   assert.equal(md.includes("不应出现的附件占位"), false);
   assert.equal(md.includes("srcset"), false);
   assert.equal(md.includes("data-original-src"), false);
-  assert.equal(md.includes("src=\"data:image"), false);
+  assert.equal(md.includes('alt="微笑" width="16" height="16" style="width:1em;height:1em;'), true);
 
   // 沿用原清洗规则：不导出“设备”等结构化字段，也不写不存在的附件 ZIP。
   assert.ok(md.includes("- **类型：** 活动"));
@@ -201,12 +214,19 @@ test("完整 Markdown：正文元信息、小图内嵌、大图相对引用、�
   assert.ok(md.includes("- 评论附件\\.txt"));
   assert.equal(md.includes("压缩包"), false);
 
-  // 评论、置顶标识与原楼层号、楼中楼标题与元信息。
-  assert.ok(md.includes("### 置顶 · 2楼 · 李四"));
-  assert.ok(md.includes("#### 回复 1 · 王五"));
-  assert.ok(md.includes("> **时间：** 2026\\-12\\-16 11:00"));
-  assert.ok(md.includes("> **回帖：** 1"));
-  assert.ok(md.endsWith("---\n"));
+  // 评论改为紧凑列表：用户名、楼层、时间、点赞和回复数在同一行，不再堆叠标题。
+  assert.ok(md.includes('- 📌 置顶 · **李四** · 2楼 · 2026-12-16 11:00 · 👍 3 · 回复 1'));
+  assert.ok(md.includes('    - **王五** · 2026-12-16 11:05 · 👍 1'));
+  assert.ok(md.includes('        - **赵六** · 2026-12-16 11:06'));
+  assert.ok(md.includes('        回复的回复也要缩进显示。'));
+  assert.equal(md.includes("### 置顶"), false);
+  assert.equal(md.includes("#### 回复"), false);
+  assert.equal(md.includes("> **时间：**"), false);
+  assert.equal(md.includes("> **回帖：**"), false);
+  assert.ok(md.endsWith("\n"));
+  assert.equal(md.endsWith("---\n"), false);
+  // 楼中楼正文比父评论多缩进 4 个空格，形成 Markdown 嵌套列表。
+  assert.match(md, /\n    - \*\*王五\*\*[^\n]*\n\n        楼中楼\n\n        !\[楼中楼大图\]/);
 
   // 所有保存图片的链接从 md/ 出发解析后，都落在 pic/<帖子子目录>/ 且在文件清单中。
   const relativeSources = Array.from(md.matchAll(/!\[[^\]]*\]\((\.\.\/pic\/[^)]+)\)/g), (match) => match[1]);
@@ -227,12 +247,13 @@ test("小图 Base64 只来自 data:image，Markdown 中内嵌数量正确", () =
     createTurndownService,
   });
   const inlineSources = Array.from(result.markdown.matchAll(/!\[[^\]]*\]\((data:[^)]+)\)/g), (match) => match[1]);
-  assert.equal(inlineSources.length, 2);
+  assert.equal(inlineSources.length, 1);
   for (const src of inlineSources) {
     assert.match(src, /^data:image\/(png|gif);base64,[A-Za-z0-9+/=]+$/);
     const parsed = core.parseDataUrl(src);
     assert.ok(parsed.bytes.length <= core.IMAGE_INLINE_LIMIT_BYTES);
   }
+  assert.equal(result.markdown.includes(`<img src="${SMALL_GIF}" alt="微笑" width="16" height="16"`), true);
   assert.equal(result.markdown.match(/data:image\//g).length, 2);
 });
 

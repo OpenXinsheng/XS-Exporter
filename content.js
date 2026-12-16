@@ -378,7 +378,7 @@
     panel.className = "xs-exporter-progress";
     panel.innerHTML = `
       <div class="xs-prog-title"></div>
-      <div class="xs-prog-note">导出期间请保持当前帖子页面打开；Markdown 写入根目录的 md/，大图写入 pic/ 下该帖子的独立子目录。</div>
+      <div class="xs-prog-note">只导出 Markdown。没有 &gt;100 KB 大图时不创建 pic/ 或空帖子目录；小图（≤100 KB）直接内嵌进 Markdown。</div>
       <div class="xs-prog-steps">${STEP_DEFS.map(s => `
         <div class="xs-step" data-id="${s.id}">
           <div class="xs-step-row">
@@ -7596,12 +7596,12 @@
       };
       const pattern = exportOptions.filenamePattern || "$title";
       const baseName = sanitizeFileName(pattern.replace(/\$(uuid|title|date|time|author)/g, (_, key) => fnVars[key] || ""));
-      setStepRunning("generate", "创建 md/ 与 pic/ 目录…", 10);
+      setStepRunning("generate", "准备 md/ 目录…", 10);
       // 保存目录是唯一的写入位置：根目录/md/<帖子>.md，大图位于
       // 根目录/pic/<时间戳_随机ID>/<序号>.<扩展名>。目录句柄沿用原插件
       // 在帖子页 IndexedDB 中的保存方式，不经过浏览器默认下载目录。
       const target = await MarkdownExport.prepareMarkdownExportTarget(pageDirectoryStatus.handle, { baseName });
-      setStepProgress("generate", `目录已就绪，正在生成 Markdown 与图片…（${target.postFolderName}）`, 28);
+      setStepProgress("generate", "正在生成 Markdown 与图片…", 28);
       const built = MarkdownExport.buildMarkdown(data, {
         baseName,
         postFolderName: target.postFolderName,
@@ -7609,7 +7609,9 @@
         createTurndownService,
         mergeAttachments: (list) => mergeAttachmentLists(list || []),
       });
-      setStepProgress("generate", `正在写入 Markdown 与 ${built.stats.savedFiles} 张大图…`, 58);
+      setStepProgress("generate", built.stats.savedFiles > 0
+        ? `正在写入 Markdown 与 ${built.stats.savedFiles} 张大图…`
+        : "正在写入 Markdown（没有大图，不创建 pic/ 子目录）…", 58);
       const writeResult = await MarkdownExport.writeMarkdownExport(target, {
         markdown: built.markdown,
         mediaFiles: built.mediaFiles,
@@ -7618,7 +7620,10 @@
       if (built.stats.failed > 0) {
         warningMessage += `有 ${built.stats.failed} 张图片或封面未能抓取，Markdown 中已标注“未能离线保存”。\n`;
       }
-      log(`Markdown 已导出：${writeResult.mdPath} · 内嵌 ${built.stats.inline} 张小图 · 保存 ${built.stats.savedFiles} 张大图至 ${writeResult.picPath} · 一级评论 ${comments.length} 条`);
+      const picSummary = built.stats.savedFiles > 0
+        ? `保存 ${built.stats.savedFiles} 张大图至 ${writeResult.picPath}`
+        : "没有大图（未创建 pic/ 帖子子目录）";
+      log(`Markdown 已导出：${writeResult.mdPath} · 内嵌 ${built.stats.inline} 张小图 · ${picSummary} · 一级评论 ${comments.length} 条`);
       setStepDone("generate", `md/${writeResult.mdFilename} · 内嵌 ${built.stats.inline} 张 · 大图 ${built.stats.savedFiles} 张`);
       exportSucceeded = true;
     } catch (err) {
@@ -7628,6 +7633,7 @@
       }
       alert(`导出失败：${err.message || err}`);
       if (["DIRECTORY_NOT_SELECTED", "DIRECTORY_PERMISSION_REQUIRED", "LAYOUT_PATH_BLOCKED"].includes(err?.code)) {
+        hideProgress();
         void openExportSettingsModal();
       }
     } finally {
@@ -7658,7 +7664,7 @@
 
   function exportOptionsSummary(options) {
     const mode = options.exportMode === "compact" ? "精简模式" : "全量模式";
-    return `仅导出 Markdown · ${mode} · 小图（≤100 KB）内嵌，大图保存到 pic/；文件名、模式和主题色可在插件图标中修改。`;
+    return `仅导出 Markdown · ${mode} · 小图（≤100 KB）内嵌，大图才写入 pic/；文件名和模式可在插件图标中修改。`;
   }
 
   async function refreshExportSettingsModal() {
@@ -7675,14 +7681,14 @@
       if (status.selected) {
         nameElement.textContent = `保存根目录：${status.name || "已选择目录"}`;
         detailElement.textContent = status.permission === "granted"
-          ? "已获得写入权限。自动使用其下的 md/ 与 pic/：Markdown 存入 md/，大图存入 pic/ 下该帖子的独立子目录。请把这个根目录作为 Obsidian 库打开（或让库包含它）。"
+          ? "已获得写入权限。Markdown 始终存入 md/；只有 >100 KB 的大图才在 pic/ 下创建该帖子的独立子目录。请把这个根目录作为 Obsidian 库打开（或让库包含它）。"
           : "目录写入权限已失效，请重新授权；未授权前不会导出，也不会改写浏览器默认下载目录。";
         detailElement.classList.toggle("is-error", status.permission !== "granted");
         chooseButton.textContent = status.permission === "granted" ? "更换保存根目录" : "重新授权目录";
         await savePageDirectoryFlags(true, status.name || "");
       } else {
         nameElement.textContent = "尚未选择保存根目录";
-        detailElement.textContent = "请选择一个自定义目录作为根目录（推荐直接选择 Obsidian 库根目录）。导出时会自动创建 md/ 与 pic/；未选择前不能导出。";
+        detailElement.textContent = "请选择一个自定义目录作为根目录（推荐直接选择 Obsidian 库根目录）。导出时会创建 md/，只有存在 >100 KB 大图时才创建 pic/；未选择前不能导出。";
         detailElement.classList.add("is-error");
         chooseButton.textContent = "选择保存根目录";
       }
@@ -7779,26 +7785,62 @@
     root.classList.toggle("is-exporting", Boolean(isBusy));
   }
 
-  function injectButton() {
-    if (document.getElementById(`${EXT_ID}-root`)) return;
-
+  function createExporterRoot() {
     const root = document.createElement("div");
     root.id = `${EXT_ID}-root`;
-    root.className = "xs-exporter-root xs-exporter-floating";
+    root.className = "xs-exporter-root";
     root.innerHTML = `
-      <div class="xs-exporter-actions">
-        <button type="button" class="xs-exporter-settings-btn" data-role="settings" title="帖子页导出设置" aria-label="帖子页导出设置">⚙</button>
-        <button type="button" class="xs-exporter-btn" data-role="export" title="导出当前帖子" aria-label="导出当前帖子">
-          <span class="xs-exporter-label">导出</span>
+      <div class="xs-exporter-actions" role="group" aria-label="心声 Markdown 导出">
+        <button type="button" class="xs-site-action" data-role="export" title="导出 Markdown" aria-label="导出 Markdown">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3.5v10.2"></path>
+            <path d="m7.8 9.5 4.2 4.2 4.2-4.2"></path>
+            <path d="M5 14.5v3.2a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-3.2"></path>
+          </svg>
+          <span class="xs-exporter-label xs-sr-only">导出</span>
+          <span class="xs-site-tip" aria-hidden="true">导出 Markdown</span>
+        </button>
+        <button type="button" class="xs-site-action" data-role="settings" title="保存目录设置" aria-label="保存目录设置">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 7.6a1.9 1.9 0 0 1 1.9-1.9h4l2 2h7.2a1.9 1.9 0 0 1 1.9 1.9v8a1.9 1.9 0 0 1-1.9 1.9H5.4a1.9 1.9 0 0 1-1.9-1.9z"></path>
+            <circle cx="13.3" cy="13.6" r="2.35"></circle>
+            <path d="M13.3 10.3v1.1M13.3 15.8v1.1M10 13.6h1.1M15.5 13.6h1.1"></path>
+          </svg>
+          <span class="xs-site-tip" aria-hidden="true">保存目录设置</span>
         </button>
       </div>
     `;
-
     root.querySelector('[data-role="settings"]')?.addEventListener("click", () => openExportSettingsModal());
     root.querySelector('[data-role="export"]')?.addEventListener("click", () => exportPost());
-    document.documentElement.appendChild(root);
+    return root;
+  }
+
+  function getVisibleSiteFixedBox() {
+    const host = document.querySelector("#fixed-box-id, .fixed-box");
+    if (!host) return null;
+    const rect = host.getBoundingClientRect();
+    // 仅在原站按钮实际处在可视区域内时整合，避免窄视口跟着原站的固定偏移一起被裁出屏幕。
+    if (!rect || rect.width < 24 || rect.height < 24 || rect.left < 0 || rect.right > window.innerWidth) return null;
+    return host;
+  }
+
+  function injectButton() {
+    let root = document.getElementById(`${EXT_ID}-root`);
+    if (!root) {
+      root = createExporterRoot();
+      injectExportSettingsModal();
+    }
+    const host = getVisibleSiteFixedBox();
+    if (host) {
+      if (root.parentElement !== host) host.appendChild(root);
+      root.classList.add("is-site-integrated");
+      root.classList.remove("is-fallback");
+    } else {
+      if (root.parentElement !== document.documentElement) document.documentElement.appendChild(root);
+      root.classList.remove("is-site-integrated");
+      root.classList.add("is-fallback");
+    }
     applyFloatingButtonTheme();
-    injectExportSettingsModal();
   }
 
   function start() {
@@ -7817,10 +7859,23 @@
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") closeExportSettingsModal();
     });
-    const observer = new MutationObserver(() => {
-      injectButton();
-    });
-    observer.observe(document.documentElement, { childList: true });
+    let mountScheduled = false;
+    const scheduleMount = () => {
+      if (mountScheduled) return;
+      mountScheduled = true;
+      const run = () => {
+        mountScheduled = false;
+        injectButton();
+      };
+      if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(run);
+      else window.setTimeout(run, 16);
+    };
+    const observer = new MutationObserver(scheduleMount);
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    window.addEventListener("resize", scheduleMount);
+    window.addEventListener("load", scheduleMount);
+    // 字体/样式异步加载后原站固定栏位置可能变化；补几次轻量检查。
+    [500, 1500, 3000].forEach((delay) => window.setTimeout(scheduleMount, delay));
   }
 
   start();

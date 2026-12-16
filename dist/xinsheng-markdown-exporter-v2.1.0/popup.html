@@ -7,7 +7,7 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f5f7fb;
+      --bg: #f7f7f8;
       --card: rgba(255,255,255,.9);
       --card-border: rgba(148,163,184,.28);
       --text: #1e293b;
@@ -15,11 +15,11 @@
       --faint: #94a3b8;
       --field: rgba(255,255,255,.92);
       --field-border: rgba(148,163,184,.55);
-      --accent: #4f46e5;
-      --accent-soft: #eef2ff;
-      --accent-border: #c7d2fe;
-      --accent-text: #4338ca;
-      --code-bg: rgba(99,102,241,.08);
+      --accent: #e87523;
+      --accent-soft: #fff6ef;
+      --accent-border: #ffd8bf;
+      --accent-text: #c25a15;
+      --code-bg: rgba(232,117,35,.06);
       --ok: #059669;
       --line: rgba(148,163,184,.24);
     }
@@ -33,11 +33,11 @@
         --faint: #728096;
         --field: #141923;
         --field-border: #334155;
-        --accent: #818cf8;
-        --accent-soft: rgba(49,46,129,.55);
-        --accent-border: #4338ca;
-        --accent-text: #c7d2fe;
-        --code-bg: rgba(129,140,248,.12);
+        --accent: #ff9550;
+        --accent-soft: rgba(120,58,20,.42);
+        --accent-border: #8f4a1f;
+        --accent-text: #ffc49f;
+        --code-bg: rgba(255,149,80,.08);
         --ok: #34d399;
         --line: rgba(71,85,105,.6);
       }
@@ -47,7 +47,7 @@
       width: 356px; margin: 0; padding: 12px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       background:
-        radial-gradient(130px 100px at 100% 0%, rgba(99,102,241,.15), transparent 70%),
+        radial-gradient(130px 100px at 100% 0%, rgba(232,117,35,.14), transparent 70%),
         var(--bg);
       color: var(--text);
     }
@@ -61,7 +61,7 @@
     .brand-mark {
       display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
       width: 36px; height: 36px; border-radius: 11px; color: #fff; font-size: 15px; font-weight: 800;
-      background: linear-gradient(135deg, #6366f1, #4338ca); box-shadow: 0 5px 14px rgba(67,56,202,.3);
+      background: linear-gradient(135deg, #ff9b58, #e87523); box-shadow: 0 5px 14px rgba(232,117,35,.28);
     }
     .brand-copy { min-width: 0; }
     h1 { font-size: 15px; line-height: 1.35; margin: 0; letter-spacing: -.01em; }
@@ -73,7 +73,7 @@
       background: var(--field); color: inherit; padding: 0 10px; outline: none;
       font-family: "SF Mono", "Cascadia Code", Menlo, Consolas, monospace; font-size: 12px;
     }
-    select:focus, input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99,102,241,.15); }
+    select:focus, input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(232,117,35,.14); }
     .field-help { margin-top: 5px; color: var(--muted); font-size: 11px; line-height: 1.55; }
     .fn-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
     .fn-badge {
@@ -113,7 +113,7 @@
       <div class="brand-mark" aria-hidden="true">M↓</div>
       <div class="brand-copy">
         <h1>心声 Markdown 导出助手</h1>
-        <div class="version">v2.0.0 · 基于 xinsheng-exporter 的目录版升级</div>
+        <div class="version">v2.1.0 · 基于 xinsheng-exporter 的目录版升级</div>
       </div>
     </div>
     <p class="sub">只导出 Markdown 与图片。沿用原插件的网页抓取和清洗逻辑，文件直接写入你指定的根目录。</p>
@@ -124,18 +124,6 @@
       <option value="compact">精简模式</option>
     </select>
     <div class="field-help">全量模式保留 API 数据及页面补充信息；精简模式仅使用 API 数据。</div>
-
-    <label for="themeColor">悬浮按钮主题色</label>
-    <select id="themeColor">
-      <option value="indigo">清新靛蓝</option>
-      <option value="sky">天空蓝</option>
-      <option value="teal">青绿</option>
-      <option value="rose">樱花粉</option>
-      <option value="peach">蜜桃橘</option>
-      <option value="gold">琥珀金</option>
-      <option value="cherry">樱桃红</option>
-      <option value="slate">石墨灰</option>
-    </select>
 
     <label for="filenamePattern">Markdown 文件名模板</label>
     <input type="text" id="filenamePattern" spellcheck="false" placeholder="$title" autocomplete="off" />
@@ -152,7 +140,7 @@
     <div class="directory-row">
       <div class="directory-label">固定保存根目录</div>
       <div class="directory-name" id="directoryName">正在读取目录配置…</div>
-      <div class="directory-help">打开心声帖子详情页，点击右下角 ⚙ 选择或更换根目录；同一心声域名下的帖子共用该目录。</div>
+      <div class="directory-help">打开心声帖子详情页，点击右侧圆形“文件夹设置”按钮选择或更换根目录；同一心声域名下的帖子共用该目录。</div>
     </div>
 
     <div class="section-title">输出结构</div>
@@ -165,7 +153,7 @@
       └─ 002.png</div>
     <ul class="rules">
       <li>实际图片字节数 <code>≤100 KB</code>（102,400 字节）：转为 Base64 内嵌到 Markdown，不存文件。</li>
-      <li><code>&gt;100 KB</code>：保存到 <code>pic/</code> 对应帖子子目录，Markdown 用 <code>../pic/…</code> 相对路径引用。</li>
+      <li><code>&gt;100 KB</code>：保存到 <code>pic/</code> 对应帖子子目录，Markdown 用 <code>../pic/…</code> 相对路径引用；没有大图时不创建 <code>pic/</code> 或空帖子目录。</li>
       <li>只生成 Markdown 与图片文件；不生成 HTML、ZIP 或附件文件，视频仅保留封面。</li>
     </ul>
 

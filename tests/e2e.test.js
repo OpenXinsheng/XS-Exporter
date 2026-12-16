@@ -155,6 +155,33 @@ function buildApiData(port, timestamps) {
   return { post, comments };
 }
 
+function buildSmallOnlyApiData(port) {
+  const smallUrl = `https://xinsheng-image.huawei.com:${port}/assets/small-icon.png`;
+  const base = Math.floor(Date.UTC(2026, 11, 16, 2, 0, 0) / 1000);
+  return {
+    post: {
+      title: "E2E 无大图帖子",
+      fields: [
+        { fieldType: "CONTENT", fieldName: "内容", fieldValue: "<p>只有文字和一张小表情，没有大图：</p><p>[img::::img-small:::small::]</p>" },
+      ],
+      createTime: base,
+      viewCount: 12,
+      likeCount: 3,
+      dislikeCount: 0,
+      commentCount: 0,
+      sectionName: "端到端测试分区",
+      author: { maskName: "发帖人乙", maskId: "m-author2", faceUrl: "" },
+      images: [{ id: "img-small", url: smallUrl, description: "小表情" }],
+      videos: [],
+    },
+    comments: {
+      page: { curPage: 1, pageSize: 50, totalRows: 0, totalPages: 1 },
+      emojiData: [],
+      list: [],
+    },
+  };
+}
+
 function sendResponse(res, status, headers, body) {
   res.writeHead(status, {
     "Access-Control-Allow-Origin": "*",
@@ -188,6 +215,9 @@ async function startTestServer() {
     if (requestUrl.pathname === "/next/detail/e2e-test" && req.method === "GET") {
       return sendResponse(res, 200, { "Content-Type": "text/html; charset=utf-8" }, pageHtml);
     }
+    if (requestUrl.pathname === "/next/detail/e2e-no-pic" && req.method === "GET") {
+      return sendResponse(res, 200, { "Content-Type": "text/html; charset=utf-8" }, pageHtml);
+    }
     if (requestUrl.pathname === "/xsapi/user/posts/e2e-test" && req.method === "GET") {
       const base = Math.floor(Date.UTC(2026, 11, 16, 2, 0, 0) / 1000);
       const data = buildApiData(state.port, { post: base, c1: base + 300, reply: base + 360, c2: base + 420 });
@@ -197,6 +227,15 @@ async function startTestServer() {
       req.resume();
       const base = Math.floor(Date.UTC(2026, 11, 16, 2, 0, 0) / 1000);
       const data = buildApiData(state.port, { post: base, c1: base + 300, reply: base + 360, c2: base + 420 });
+      return sendResponse(res, 200, { "Content-Type": "application/json; charset=utf-8" }, JSON.stringify({ status: "0", data: data.comments }));
+    }
+    if (requestUrl.pathname === "/xsapi/user/posts/e2e-no-pic" && req.method === "GET") {
+      const data = buildSmallOnlyApiData(state.port);
+      return sendResponse(res, 200, { "Content-Type": "application/json; charset=utf-8" }, JSON.stringify({ status: "0", data: data.post }));
+    }
+    if (requestUrl.pathname === "/xsapi/user/v1/posts/e2e-no-pic/comments/list" && req.method === "POST") {
+      req.resume();
+      const data = buildSmallOnlyApiData(state.port);
       return sendResponse(res, 200, { "Content-Type": "application/json; charset=utf-8" }, JSON.stringify({ status: "0", data: data.comments }));
     }
     const image = images[requestUrl.pathname];
@@ -346,7 +385,6 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
         else resolve();
       });
     }), {
-      themeColor: "indigo",
       exportMode: "compact",
       filenamePattern: "$title",
       exportFormat: "markdown",
@@ -369,6 +407,25 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     await page.locator("#xs-post-exporter-root [data-role=\"export\"]").waitFor({ state: "visible", timeout: 20000 });
     assert.equal(await page.locator(".xs-exporter-label").textContent(), "导出");
     assert.equal(await page.evaluate(() => location.hostname), "xinsheng.huawei.com");
+
+    // 0) 模拟原站右侧固定按钮组：导出/设置应自动并入同一个 .fixed-box，与“置底”按钮同列。
+    await page.evaluate(() => {
+      const host = document.createElement("div");
+      host.id = "fixed-box-id";
+      host.className = "fixed-box";
+      host.style.cssText = "position:fixed;right:56px;top:300px;width:56px;z-index:990;";
+      const nativeButton = document.createElement("div");
+      nativeButton.className = "fixed-box-item";
+      nativeButton.title = "置底";
+      nativeButton.style.cssText = "width:40px;height:40px;margin-top:38px;border-radius:28px;background:#fff;";
+      host.appendChild(nativeButton);
+      document.body.appendChild(host);
+    });
+    await waitUntil(async () => (await page.locator("#xs-post-exporter-root").getAttribute("class") || "").includes("is-site-integrated"), { label: "导出按钮并入站点固定按钮组" });
+    assert.equal(await page.evaluate(() => document.getElementById("xs-post-exporter-root").parentElement.id), "fixed-box-id");
+    assert.equal(await page.locator("#fixed-box-id .xs-site-action").count(), 2);
+    assert.equal(await page.locator("#xs-post-exporter-root [data-role=\"export\"]").getAttribute("title"), "导出 Markdown");
+    assert.equal(await page.locator("#xs-post-exporter-root [data-role=\"settings\"]").getAttribute("title"), "保存目录设置");
 
     // 1) 未选择目录：必须报错并打开设置，不回退到浏览器默认下载位置。
     await page.locator("#xs-post-exporter-root [data-role=\"export\"]").click();
@@ -439,11 +496,14 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
 
     const smallBase64 = fs.readFileSync(path.join(FIXTURES, "small-icon.png")).toString("base64");
     const smallDataUrl = `data:image/png;base64,${smallBase64}`;
+    const emojiHtml = `<img src="${smallDataUrl}" alt="微笑" width="16" height="16" style="width:1em;height:1em;max-width:none;vertical-align:-0.15em;display:inline-block;" />`;
     assert.ok(markdown.startsWith("# E2E 升级版帖子\n"));
     assert.match(markdown, /## 正文/);
     assert.ok(markdown.includes("**抓取与清洗沿用原插件**"));
     assert.ok(markdown.includes(`![小表情](${smallDataUrl})`));
     assert.equal(markdown.split(smallDataUrl).length - 1, 4, "一张正文小图 + 三处评论/楼中楼表情都应内嵌同一张小图");
+    assert.equal(markdown.split(emojiHtml).length - 1, 3, "三处评论/楼中楼表情应输出为字符等宽的内联 HTML 图片");
+    assert.equal(markdown.includes("![微笑]("), false);
     assert.equal(markdown.match(/data:image\//g).length, 4);
     assert.equal(markdown.includes("data:video"), false);
     assert.equal(markdown.includes("xinsheng-image.huawei.com"), false);
@@ -451,9 +511,12 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     assert.ok(markdown.includes("**演示视频**"));
     assert.ok(markdown.includes("视频简介"));
     assert.equal(markdown.split(`![大图](../pic/${firstFolder}/002.png)`).length - 1, 2, "同一张大图的两次引用应复用同一文件");
-    assert.ok(markdown.includes("### 2楼 · 评论者乙"));
-    assert.ok(markdown.includes("#### 回复 1 · 回复者丙"));
-    assert.ok(markdown.includes("### 3楼 · 评论者丁"));
+    assert.match(markdown, /- \*\*评论者乙\*\* · 2楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 👍 5 · 回复 1/);
+    assert.match(markdown, /    - \*\*回复者丙\*\* · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 👍 1/);
+    assert.match(markdown, /- \*\*评论者丁\*\* · 3楼 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+    assert.equal(markdown.includes("### 2楼"), false);
+    assert.equal(markdown.includes("#### 回复"), false);
+    assert.equal(markdown.includes("> **时间：**"), false);
     assert.ok(markdown.includes("**重点**"));
     assert.equal(markdown.includes("压缩包"), false);
     assert.equal(markdown.includes(".zip"), false);
@@ -482,6 +545,7 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     assert.equal(await popup.locator("#exportVideo").count(), 0);
     assert.equal(await popup.locator("#downloadAttachments").count(), 0);
     assert.equal(await popup.locator("#videoMaxSizeMB").count(), 0);
+    assert.equal(await popup.locator("#themeColor").count(), 0);
     assert.equal(await popup.locator("#exportMode").inputValue(), "compact");
     assert.equal(await popup.locator("#filenamePattern").inputValue(), "$title");
     assert.match(await popup.locator("#fnPreview").textContent(), /预览：md\/帖子标题示例\.md/);
@@ -497,12 +561,9 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     const savedPattern = await serviceWorker.evaluate(() => new Promise((resolve) => chrome.storage.sync.get("filenamePattern", (items) => resolve(items.filenamePattern))));
     assert.equal(savedPattern, "$author-$title");
     assert.match(await popup.locator("#fnPreview").textContent(), /张三-帖子标题示例/);
-    await popup.locator("#themeColor").selectOption("teal");
-    await waitUntil(async () => (await serviceWorker.evaluate(() => new Promise((resolve) => chrome.storage.sync.get("themeColor", (items) => resolve(items.themeColor))))) === "teal", { label: "主题色保存" });
-    // 恢复导出前的文件名模板与主题色，供下一次相同标题导出。
+    // 恢复导出前的文件名模板，供下一次相同标题导出。
     await popup.locator("#filenamePattern").fill("$title");
-    await popup.locator("#themeColor").selectOption("indigo");
-    await waitUntil(async () => (await serviceWorker.evaluate(() => new Promise((resolve) => chrome.storage.sync.get(["filenamePattern", "themeColor"], (items) => resolve(items.filenamePattern === "$title" && items.themeColor === "indigo"))))) === true, { label: "弹窗设置恢复" });
+    await waitUntil(async () => (await serviceWorker.evaluate(() => new Promise((resolve) => chrome.storage.sync.get("filenamePattern", (items) => resolve(items.filenamePattern === "$title"))))) === true, { label: "弹窗设置恢复" });
     await popup.close();
 
     // 5) 再次导出同一帖子：Markdown 自动编号、另建独立 pic 子目录，旧文件不受影响。
@@ -538,6 +599,33 @@ test("真实 Chromium 浏览器扩展端到端：目录授权、Markdown 导出�
     // 诊断输出有助于真实 Chrome 版本差异时定位问题，但只在失败时进入最终错误。
     t.diagnostic(`server requests: ${server.requests.length}; console messages: ${consoleMessages.length}`);
     assert.equal(dialogs.length, dialogsBeforeSecond, "重复导出也不应触发警告/错误对话框");
+
+    // 6) 没有大图的帖子：只写 md/，绝不创建 pic/ 或空帖子子目录。
+    const smallOnlyPage = await context.newPage();
+    const dialogsBeforeSmallOnly = dialogs.length;
+    smallOnlyPage.on("dialog", async (dialog) => {
+      dialogs.push({ type: dialog.type(), message: dialog.message() });
+      await dialog.dismiss().catch(() => {});
+    });
+    await smallOnlyPage.goto(`https://xinsheng.huawei.com:${server.port}/next/detail/e2e-no-pic`, { waitUntil: "domcontentloaded" });
+    await smallOnlyPage.locator("#xs-post-exporter-root [data-role=\"export\"]").waitFor({ state: "visible", timeout: 20000 });
+    assert.equal((await smallOnlyPage.locator("#xs-post-exporter-root").getAttribute("class") || "").includes("is-fallback"), true, "没有原站固定按钮组时应使用视口内回退位置");
+    await installOpfsExportRoot(smallOnlyPage, "NoPicVault");
+    await smallOnlyPage.locator("#xs-post-exporter-root [data-role=\"export\"]").click();
+    let smallOnlyTree = null;
+    await waitUntil(async () => {
+      if (dialogs.length > dialogsBeforeSmallOnly) throw new Error(`无大图帖子导出出现意外对话框：${dialogs[dialogs.length - 1].message}`);
+      smallOnlyTree = await readOpfsTree(smallOnlyPage, "NoPicVault");
+      return smallOnlyTree && Object.keys(smallOnlyTree.directories.md?.files || {}).length >= 1 ? smallOnlyTree : null;
+    }, { timeout: 30000, interval: 150, label: "无大图帖子的 Markdown 文件" });
+    assert.deepEqual(Object.keys(smallOnlyTree.directories), ["md"], "没有大图时根目录不应出现空的 pic/ 目录");
+    assert.deepEqual(Object.keys(smallOnlyTree.directories.md.files), ["E2E 无大图帖子.md"]);
+    const smallOnlyMarkdown = smallOnlyTree.directories.md.files["E2E 无大图帖子.md"].text;
+    assert.ok(smallOnlyMarkdown.includes(`![小表情](${smallDataUrl})`));
+    assert.equal(smallOnlyMarkdown.includes("../pic/"), false);
+    assert.equal(smallOnlyMarkdown.includes("pic/"), false);
+    await smallOnlyPage.close();
+    t.diagnostic("无大图帖子：只生成 md/E2E 无大图帖子.md，未创建 pic/ 或空帖子子目录");
   } catch (error) {
     t.diagnostic(`dialogs: ${JSON.stringify(dialogs)}`);
     t.diagnostic(`console (last 30): ${JSON.stringify(consoleMessages.slice(-30))}`);

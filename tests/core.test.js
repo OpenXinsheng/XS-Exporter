@@ -148,7 +148,7 @@ test("Markdown 文件名清洗不会产生非法 Windows 文件名或重复扩�
   assert.ok(!/[\\/:*?"<>|]/.test(core.buildMarkdownFilename('a\\b/c:d*e?f"g<h>i|j')));
 });
 
-test("prepare/write 创建 md、pic 与帖子子目录并写入正确内容", async () => {
+test("prepare 只创建 md，写入大图时才按需创建 pic 与帖子子目录", async () => {
   const root = new FakeDirectoryHandle("ObsidianVault");
   const target = await core.prepareMarkdownExportTarget(root, {
     baseName: "我的/帖子",
@@ -157,8 +157,8 @@ test("prepare/write 创建 md、pic 与帖子子目录并写入正确内容", as
   });
   assert.equal(target.mdFilename, "我的_帖子.md");
   assert.equal(target.postFolderName, "1765867512345_abcdef12");
-  assert.deepEqual([...root.directories.keys()].sort(), ["md", "pic"]);
-  assert.equal(root.directories.get("pic").directories.size, 0);
+  assert.deepEqual([...root.directories.keys()].sort(), ["md"]);
+  assert.equal(root.directories.has("pic"), false);
 
   const markdown = "# 标题\n\n![大图](../pic/1765867512345_abcdef12/001.png)\n";
   const bytes = bytesOfSize(120000);
@@ -178,29 +178,44 @@ test("prepare/write 创建 md、pic 与帖子子目录并写入正确内容", as
   assert.deepEqual(Buffer.from(root.directories.get("pic").directories.get("1765867512345_abcdef12").files.get("001.png").content), Buffer.from(bytes));
 });
 
-test("没有大图时仍建立该帖子的 pic 子目录，md 正常写入", async () => {
+test("没有大图时只写 md，不创建 pic 或空帖子子目录", async () => {
   const root = new FakeDirectoryHandle();
   const target = await core.prepareMarkdownExportTarget(root, { baseName: "小图帖", now: 1765867519999, randomHex: () => "01020304" });
   const result = await core.writeMarkdownExport(target, { markdown: "# 只有小图\n", mediaFiles: {} });
-  assert.equal(result.imageCount, 0);
-  const pic = root.directories.get("pic");
-  assert.equal(pic.directories.size, 1);
-  const postDir = pic.directories.get("1765867519999_01020304");
-  assert.ok(postDir);
-  assert.equal(postDir.files.size, 0);
+  assert.deepEqual(result, {
+    mdFilename: "小图帖.md",
+    postFolderName: "",
+    mdPath: "md/小图帖.md",
+    picPath: "",
+    imageFiles: [],
+    imageCount: 0,
+  });
+  assert.deepEqual([...root.directories.keys()], ["md"]);
   assert.equal(root.directories.get("md").files.get("小图帖.md").content, "# 只有小图\n");
+});
+
+test("已有 pic/ 时，本次没有大图也不会新建空帖子子目录", async () => {
+  const root = new FakeDirectoryHandle();
+  const pic = await root.getDirectoryHandle("pic", { create: true });
+  await pic.getDirectoryHandle("old-post", { create: true });
+  const target = await core.prepareMarkdownExportTarget(root, { baseName: "无大图", now: 1765867519999, randomHex: () => "01020304" });
+  const result = await core.writeMarkdownExport(target, { markdown: "# 仅内嵌小图\n", mediaFiles: {} });
+  assert.equal(result.postFolderName, "");
+  assert.equal(result.imageCount, 0);
+  assert.deepEqual([...pic.directories.keys()], ["old-post"]);
+  assert.equal(root.directories.get("md").files.get("无大图.md").content, "# 仅内嵌小图\n");
 });
 
 test("同名 Markdown 自动编号，已占用的帖子目录名被跳过", async () => {
   const root = new FakeDirectoryHandle();
   const first = await core.prepareMarkdownExportTarget(root, { baseName: "重复", now: 1765867512345, randomHex: () => "aaaaaaaa" });
-  await core.writeMarkdownExport(first, { markdown: "first", mediaFiles: {} });
+  await core.writeMarkdownExport(first, { markdown: "first", mediaFiles: { "001.png": bytesOfSize(110000) } });
 
   const ids = ["aaaaaaaa", "bbbbbbbb"];
   const second = await core.prepareMarkdownExportTarget(root, { baseName: "重复", now: 1765867512345, randomHex: () => ids.shift() });
   assert.equal(second.mdFilename, "重复 (2).md");
   assert.equal(second.postFolderName, "1765867512345_bbbbbbbb");
-  await core.writeMarkdownExport(second, { markdown: "second", mediaFiles: {} });
+  await core.writeMarkdownExport(second, { markdown: "second", mediaFiles: { "001.png": bytesOfSize(110000) } });
 
   const md = root.directories.get("md");
   assert.deepEqual([...md.files.keys()].sort(), ["重复 (2).md", "重复.md"]);
@@ -224,7 +239,7 @@ test("Markdown 写入失败时回滚本次写入的图片、Markdown 与空帖�
   assert.deepEqual(error.cleanupErrors, []);
   assert.deepEqual(root.snapshot(), {
     files: {},
-    directories: { md: { files: {}, directories: {} }, pic: { files: {}, directories: {} } },
+    directories: { md: { files: {}, directories: {} } },
   });
 });
 
@@ -243,7 +258,7 @@ test("第二张图片写入失败时第一张图片也不会残留", async () =>
   assert.deepEqual(error.cleanupErrors, []);
   assert.deepEqual(root.snapshot(), {
     files: {},
-    directories: { md: { files: {}, directories: {} }, pic: { files: {}, directories: {} } },
+    directories: { md: { files: {}, directories: {} } },
   });
 });
 
@@ -290,7 +305,7 @@ test("写入前拒绝路径穿越图片名与缺失目标", async () => {
     core.writeMarkdownExport(target, { markdown: "# x", mediaFiles: { "../escape.png": new Uint8Array([1]) } }),
     /图片文件名不合法/
   );
-  assert.deepEqual(root.snapshot(), { files: {}, directories: { md: { files: {}, directories: {} }, pic: { files: {}, directories: {} } } });
+  assert.deepEqual(root.snapshot(), { files: {}, directories: { md: { files: {}, directories: {} } } });
   await assert.rejects(core.prepareMarkdownExportTarget(null, { baseName: "x" }), /没有可写入的保存根目录/);
   await assert.rejects(core.writeMarkdownExport(null, { markdown: "x" }), /导出目标尚未准备好/);
 });
