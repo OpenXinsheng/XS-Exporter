@@ -20,8 +20,16 @@ const RUNTIME_FILES = [
   "manifest.json",
   "background.js",
   "exporter-core.js",
+  "image-hosts.js",
+  "directory-store.js",
+  "page-sort-main.js",
+  "page-sort-ui.js",
+  "page-sort.css",
   "content.js",
   "content.css",
+  "options.html",
+  "options.css",
+  "options.js",
   "vendor/turndown.js",
   "vendor/turndown-plugin-gfm.js",
   "vendor/LICENSE.turndown.txt",
@@ -30,6 +38,8 @@ const RUNTIME_FILES = [
   "icons/icon32.png",
   "icons/icon48.png",
   "icons/icon128.png",
+  "icons/icon300.png",
+  "icons/logo.svg",
 ];
 
 for (const relative of RUNTIME_FILES) {
@@ -40,6 +50,7 @@ for (const relative of [
   ...(manifest.action?.default_popup ? [manifest.action.default_popup] : []),
   ...Object.values(manifest.icons || {}),
   ...Object.values(manifest.action?.default_icon || {}),
+  ...(manifest.options_ui?.page ? [manifest.options_ui.page] : []),
   ...(manifest.content_scripts || []).flatMap((entry) => [...(entry.js || []), ...(entry.css || [])]),
 ]) {
   if (!RUNTIME_FILES.includes(relative)) throw new Error(`manifest.json 引用了未纳入安装包的文件：${relative}`);

@@ -3,6 +3,19 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const core = require("../exporter-core.js");
+const imageHosts = require("../image-hosts.js");
+
+test("图片域名策略：只把心声帖子与心声图片域名视为内部图片，外链/追踪像素不属于内部图片", () => {
+  assert.deepEqual(imageHosts.INTERNAL_IMAGE_HOSTS.slice().sort(), ["xinsheng-image.huawei.com", "xinsheng.huawei.com"]);
+  assert.equal(imageHosts.isInternalImageUrl("https://xinsheng-image.huawei.com/tinyimage/v1/images/a_52x52.gif"), true);
+  assert.equal(imageHosts.isInternalImageUrl("https://xinsheng.huawei.com/next/detail/img/level2.png"), true);
+  assert.equal(imageHosts.isInternalImageUrl("https://example.com/external-photo.png"), false);
+  assert.equal(imageHosts.isInternalImageUrl("https://xinsheng-bi.huawei.com/sa.gif"), false);
+  assert.equal(imageHosts.isInternalImageUrl("http://xinsheng-image.huawei.com/a.png"), false);
+  assert.equal(imageHosts.isInternalImageUrl("data:image/png;base64,AA=="), false);
+  assert.equal(imageHosts.isInternalImageUrl(""), false);
+  assert.equal(imageHosts.isInternalImageUrl("not a url"), false);
+});
 const { FakeDirectoryHandle, FakeFileHandle } = require("./fake-fs.js");
 
 const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];

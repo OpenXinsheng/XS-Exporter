@@ -1,0 +1,21 @@
+/* 心声详情页评论区增强：正序按钮与楼层号（只会在设置页开关开启时注入元素）。 */
+.comment-top .comment-sort .sort-class.xs-page-sort-button {
+  margin-left: 28px;
+  color: #000;
+  cursor: pointer;
+  font-family: var(--common-font-family);
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 28px;
+}
+
+.comment-top .comment-sort .sort-class.xs-page-sort-button.active {
+  color: #e87523;
+}
+
+.comment-header-title.comment-header .xinsheng-comment-floor {
+  color: #999;
+  font-size: 14px;
+  white-space: nowrap;
+}

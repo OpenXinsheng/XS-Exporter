@@ -3,6 +3,7 @@
 
   const EXT_ID = "xs-post-exporter";
   const MarkdownExport = globalThis.XinshengMarkdownExport;
+  const ImageHosts = globalThis.XinshengImageHosts;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const $ = (selector, root = document) => {
     try {
@@ -24,110 +25,16 @@
   };
 
   let exporting = false;
-  const SETTINGS_SCHEMA_VERSION = 5;
+  const SETTINGS_SCHEMA_VERSION = 6;
   const DEFAULT_DIRECTORY_NAMES = Object.freeze({ md: "md", pic: "pic", emoji: "emoji" });
   const DEFAULT_EXPORT_OPTIONS = Object.freeze({
     filenamePattern: "$title",
     directoryNames: DEFAULT_DIRECTORY_NAMES,
-    useSelectedDirectory: false,
-    selectedDirectoryName: "",
-    directoryStorageMode: "",
+    commentStyle: "ordered",
   });
   // 旧版弹窗/主题相关设置已废弃；升级时只清理这些遗留键，保留文件名模板。
   const LEGACY_SETTING_KEYS = ["exportMode", "exportFormat", "exportVideo", "downloadAttachments", "themeColor", "appearance", "videoMaxSizeMB"];
 
-  // 固定目录改由心声帖子页自身持有。内容脚本使用 Web Storage API 时属于
-  // 宿主页面 origin，因此同一心声域名下的不同帖子可以共用这个目录句柄；
-  // 授权与实际写入也发生在同一页面上下文，不再依赖扩展设置页的临时权限。
-  const PAGE_DIRECTORY_DB_NAME = "xinsheng-post-exporter";
-  const PAGE_DIRECTORY_DB_VERSION = 1;
-  const PAGE_DIRECTORY_STORE = "handles";
-  const PAGE_DIRECTORY_KEY = "exportDirectory";
-
-  function openPageDirectoryDb() {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(PAGE_DIRECTORY_DB_NAME, PAGE_DIRECTORY_DB_VERSION);
-      request.onupgradeneeded = () => {
-        if (!request.result.objectStoreNames.contains(PAGE_DIRECTORY_STORE)) request.result.createObjectStore(PAGE_DIRECTORY_STORE);
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error("无法打开帖子页目录配置"));
-    });
-  }
-
-  async function readPageDirectoryHandle() {
-    const db = await openPageDirectoryDb();
-    try {
-      return await new Promise((resolve, reject) => {
-        const request = db.transaction(PAGE_DIRECTORY_STORE, "readonly").objectStore(PAGE_DIRECTORY_STORE).get(PAGE_DIRECTORY_KEY);
-        request.onsuccess = () => resolve(request.result || null);
-        request.onerror = () => reject(request.error || new Error("无法读取帖子页目录配置"));
-      });
-    } finally {
-      db.close();
-    }
-  }
-
-  async function writePageDirectoryHandle(handle) {
-    const db = await openPageDirectoryDb();
-    try {
-      await new Promise((resolve, reject) => {
-        const transaction = db.transaction(PAGE_DIRECTORY_STORE, "readwrite");
-        transaction.objectStore(PAGE_DIRECTORY_STORE).put(handle, PAGE_DIRECTORY_KEY);
-        transaction.oncomplete = resolve;
-        transaction.onerror = () => reject(transaction.error || new Error("无法保存帖子页目录配置"));
-      });
-    } finally {
-      db.close();
-    }
-  }
-  function savePageDirectoryFlags(useSelectedDirectory, name = "") {
-    return new Promise((resolve, reject) => {
-      if (typeof chrome === "undefined" || !chrome.storage?.local) return resolve();
-      chrome.storage.local.set({
-        useSelectedDirectory: Boolean(useSelectedDirectory),
-        selectedDirectoryName: useSelectedDirectory ? String(name || "") : "",
-        directoryStorageMode: useSelectedDirectory ? "page" : "",
-      }, () => {
-        if (chrome.runtime?.lastError) reject(new Error(chrome.runtime.lastError.message));
-        else resolve();
-      });
-    });
-  }
-
-  async function getPageDirectoryStatus() {
-    const handle = await readPageDirectoryHandle();
-    if (!handle) return { selected: false, name: "", permission: "none", handle: null };
-    let permission = "prompt";
-    try { permission = await handle.queryPermission({ mode: "readwrite" }); } catch (_) {}
-    return { selected: true, name: handle.name || "", permission, handle };
-  }
-
-  async function chooseOrAuthorizePageDirectory() {
-    if (!("showDirectoryPicker" in window)) throw new Error("当前浏览器不支持选择固定目录，请使用新版 Chrome。");
-    const previous = await readPageDirectoryHandle().catch(() => null);
-    if (previous) {
-      let permission = await previous.queryPermission({ mode: "readwrite" });
-      if (permission !== "granted") {
-        permission = await previous.requestPermission({ mode: "readwrite" });
-        if (permission === "granted") {
-          await savePageDirectoryFlags(true, previous.name || "");
-          return { selected: true, name: previous.name || "", permission, handle: previous, reauthorized: true };
-        }
-      }
-    }
-    const handle = await window.showDirectoryPicker({
-      id: "xinsheng-export-directory",
-      mode: "readwrite",
-      startIn: previous || "downloads",
-    });
-    let permission = await handle.queryPermission({ mode: "readwrite" });
-    if (permission !== "granted") permission = await handle.requestPermission({ mode: "readwrite" });
-    if (permission !== "granted") throw new Error("未获得目录写入权限");
-    await writePageDirectoryHandle(handle);
-    await savePageDirectoryFlags(true, handle.name || "");
-    return { selected: true, name: handle.name || "", permission, handle, reauthorized: false };
-  }
   function normalizeStoredDirectoryNames(value) {
     try {
       if (!MarkdownExport) throw new Error("core unavailable");
@@ -139,36 +46,38 @@
 
   async function getExportOptions() {
     try {
-      const [result, localResult] = await Promise.all([new Promise((resolve) => {
+      const result = await new Promise((resolve) => {
         if (typeof chrome === "undefined" || !chrome.storage?.sync) return resolve({});
-        chrome.storage.sync.get({ filenamePattern: "$title", directoryNames: { ...DEFAULT_DIRECTORY_NAMES }, settingsSchemaVersion: 0 }, (items) => {
+        chrome.storage.sync.get({
+          filenamePattern: "$title",
+          directoryNames: { ...DEFAULT_DIRECTORY_NAMES },
+          commentStyle: "ordered",
+          settingsSchemaVersion: 0,
+        }, (items) => {
           if (chrome.runtime?.lastError) return resolve({});
           resolve(items || {});
         });
-      }), new Promise((resolve) => {
-        if (typeof chrome === "undefined" || !chrome.storage?.local) return resolve({});
-        chrome.storage.local.get({ useSelectedDirectory: false, selectedDirectoryName: "", directoryStorageMode: "" }, (items) => {
-          if (chrome.runtime?.lastError) return resolve({});
-          resolve(items || {});
-        });
-      })]);
+      });
       const values = { ...(result || {}) };
       const directoryNames = normalizeStoredDirectoryNames(values.directoryNames);
       const filenamePattern = typeof values.filenamePattern === "string" && values.filenamePattern.trim()
         ? values.filenamePattern
         : DEFAULT_EXPORT_OPTIONS.filenamePattern;
+      const commentStyle = MarkdownExport?.normalizeCommentStyle
+        ? MarkdownExport.normalizeCommentStyle(values.commentStyle)
+        : "ordered";
       if (Number(values.settingsSchemaVersion || 0) < SETTINGS_SCHEMA_VERSION && typeof chrome !== "undefined" && chrome.storage?.sync) {
         chrome.storage.sync.set({
           filenamePattern,
           directoryNames,
+          commentStyle,
           settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
         }, () => {
           void chrome.runtime?.lastError;
           if (typeof chrome.storage.sync.remove === "function") chrome.storage.sync.remove(LEGACY_SETTING_KEYS, () => void chrome.runtime?.lastError);
         });
       }
-      const merged = { ...DEFAULT_EXPORT_OPTIONS, filenamePattern, directoryNames, ...(localResult || {}) };
-      merged.useSelectedDirectory = merged.useSelectedDirectory === true;
+      const merged = { ...DEFAULT_EXPORT_OPTIONS, filenamePattern, directoryNames, commentStyle };
       delete merged.settingsSchemaVersion;
       return merged;
     } catch (_) {
@@ -858,16 +767,30 @@
     };
   }
 
+  function getArticleMetadata(data) {
+    for (const field of data?.fields || []) {
+      if (normalizeText(field?.fieldType).toUpperCase() !== "ARTICLE") continue;
+      const metadata = parseJsonObject(field?.fieldValue || field?.value);
+      if (metadata) return metadata;
+    }
+    return null;
+  }
+
   function buildApiStructuredFields(data) {
     const fields = [];
     for (const field of data?.fields || []) {
       const type = normalizeText(field?.fieldType);
-      if (["CONTENT", "TITLE_HASHTAG", "VIDEO", "VOTE", "ATTACHMENT", "ATTACH", "FILE"].includes(type.toUpperCase()) || isApiActivityField(field)) continue;
+      if (["CONTENT", "TITLE_HASHTAG", "ARTICLE", "VIDEO", "VOTE", "ATTACHMENT", "ATTACH", "FILE"].includes(type.toUpperCase()) || isApiActivityField(field)) continue;
       const label = normalizeText(field?.fieldName || field?.name);
       const value = normalizeText(field?.fieldValue || field?.value);
       if (isExcludedStructuredFieldLabel(label)) continue;
       if (label && value) fields.push({ label, value, multiline: /\n/.test(String(field?.fieldValue || field?.value || "")) });
     }
+    const article = getArticleMetadata(data);
+    const subtitle = normalizeText(data?.subtitle || article?.subtitle);
+    const summary = normalizeText(data?.summary || article?.summary);
+    if (subtitle) fields.push({ label: "副标题", value: subtitle, multiline: /\n/.test(subtitle) });
+    if (summary) fields.push({ label: "摘要", value: summary, multiline: /\n/.test(summary) });
     return fields.length ? { promise: "", typeLabel: "", deadline: "", fields } : null;
   }
 
@@ -2725,8 +2648,9 @@
         contentHtml = fullDom.contentHtml;
       }
 
+      const articleByliner = normalizeText(apiData?.byliner || getArticleMetadata(apiData)?.byliner);
       const apiAuthor = normalizeText(apiData?.author?.maskName);
-      const author = apiAuthor || dom.author || "";
+      const author = articleByliner || apiAuthor || dom.author || "";
       const authorProfile = dom.authorProfile || {
         name: author || "匿名用户",
         userUrl: "",
@@ -3740,6 +3664,8 @@
   async function imageToDataUrl(url) {
     const abs = absoluteUrl(url);
     if (!abs || abs.startsWith("data:") || abs.startsWith("blob:")) return abs;
+    // 外链图片不属于心声内部资源：不请求、不下载，直接保留原始 URL。
+    if (!ImageHosts.isInternalImageUrl(abs)) return abs;
     if (imageDataUrlCache.has(abs)) return imageDataUrlCache.get(abs);
 
     const promise = (async () => {
@@ -3814,9 +3740,10 @@
 
   function renderVideoCardCoverOnly(card, meta, message = "") {
     clearVideoSourceAttributes(card);
+    const posterExternal = /^https?:\/\//i.test(meta.poster) ? ' data-xs-external-image="1"' : "";
     card.innerHTML = `
       <div class="xs-video-title">${escapeHtml(meta.title)}</div>
-      ${meta.poster ? `<div class="xs-video-poster"><img src="${escapeHtml(meta.poster)}" data-original-src="${escapeHtml(meta.poster)}" alt="视频封面"></div>` : ""}
+      ${meta.poster ? `<div class="xs-video-poster"><img src="${escapeHtml(meta.poster)}" data-original-src="${escapeHtml(meta.poster)}"${posterExternal} alt="视频封面"></div>` : ""}
       ${meta.intro ? `<div class="xs-video-intro">${escapeHtml(meta.intro)}</div>` : ""}
       ${message ? `<div class="xs-video-warning">${escapeHtml(message)}</div>` : ""}
     `;
@@ -3876,7 +3803,7 @@
       urls.push(...collectImageUrlsFromHtml(comment.contentHtml));
       for (const child of comment.childComments || []) urls.push(...collectImageUrlsFromHtml(child.contentHtml));
     }
-    return Array.from(new Set(urls.filter((u) => u && !u.startsWith("data:") && !u.startsWith("blob:"))));
+    return Array.from(new Set(urls.filter((u) => u && !u.startsWith("data:") && !u.startsWith("blob:") && ImageHosts.isInternalImageUrl(u))));
   }
 
   // 并发内嵌 HTML 片段内的图片（4 并发，避免顺序等待慢图片拖慢整体）
@@ -3900,6 +3827,12 @@
       await Promise.all(imgs.slice(i, i + CONCURRENCY).map(async img => {
         const abs = absoluteUrl(img.getAttribute("src"));
         img.setAttribute("data-original-src", abs);
+        if (!ImageHosts.isInternalImageUrl(abs)) {
+          // 外链图不保存，但保留 src / 原始链接，交给 Markdown 转换器输出
+          // 标准图片链接。标记后 core 不会把普通外链误当作图片下载失败。
+          img.setAttribute("data-xs-external-image", "1");
+          return;
+        }
         img.setAttribute("src", await trackedImageToDataUrl(abs));
       }));
     }
@@ -3991,6 +3924,12 @@
     imageDataUrlCache.clear();
   }
 
+  function encodeExportFiles(files) {
+    const encoded = {};
+    for (const [name, bytes] of Object.entries(files || {})) encoded[name] = arrayBufferToBase64(bytes);
+    return encoded;
+  }
+
   async function exportPost() {
     if (exporting) return;
     const readingPosition = captureReadingPosition();
@@ -4004,20 +3943,18 @@
     try {
       if (!MarkdownExport) throw new Error("Markdown 导出组件未加载，请重新加载扩展并刷新帖子页");
       const exportOptions = await getExportOptions();
-      const pageDirectoryStatus = await getPageDirectoryStatus();
-      if (pageDirectoryStatus.selected) {
-        exportOptions.selectedDirectoryName = pageDirectoryStatus.name || exportOptions.selectedDirectoryName || "";
-        exportOptions.directoryStorageMode = "page";
-        await savePageDirectoryFlags(true, pageDirectoryStatus.name || "");
+      const directoryStatus = await extensionMessage({ type: "XS_DIRECTORY_STATUS" });
+      if (!directoryStatus?.ok) {
+        throw new Error(directoryStatus?.error || "无法读取保存目录配置，请重新加载扩展");
       }
-      if (!pageDirectoryStatus.selected || !pageDirectoryStatus.handle) {
-        throw Object.assign(new Error("尚未选择保存目录。请点击浏览器工具栏的扩展图标打开设置页，先选择用于存放导出文件的根目录。"), {
+      if (!directoryStatus.selected) {
+        throw Object.assign(new Error("尚未选择保存目录。请打开扩展设置页，在“保存目录”中选择用于存放导出文件的根目录。"), {
           code: "DIRECTORY_NOT_SELECTED",
         });
       }
-      if (pageDirectoryStatus.permission !== "granted") {
-        const directoryLabel = pageDirectoryStatus.name || exportOptions.selectedDirectoryName || "已选择目录";
-        throw Object.assign(new Error(`保存目录“${directoryLabel}”需要重新授权。请点击浏览器工具栏的扩展图标打开设置页完成授权；本次不会回退到浏览器默认下载目录。`), {
+      if (directoryStatus.permission !== "granted") {
+        const directoryLabel = directoryStatus.name || "已选择目录";
+        throw Object.assign(new Error(`保存目录“${directoryLabel}”需要重新授权。请打开扩展设置页，在“保存目录”中点击“重新授权目录”；本次不会回退到浏览器默认下载目录。`), {
           code: "DIRECTORY_PERMISSION_REQUIRED",
         });
       }
@@ -4057,12 +3994,16 @@
       setStepRunning("generate", "准备保存目录…", 10);
       // 导出位置只有用户选定的根目录：Markdown 写入自定义的 md 目录，普通图片写入
       // 自定义 pic 目录下的帖子子目录，表情写入自定义 emoji 目录并跨帖子复用。
-      const target = await MarkdownExport.prepareMarkdownExportTarget(pageDirectoryStatus.handle, { baseName, directoryNames });
+      const prepared = await extensionMessage({ type: "XS_PREPARE_EXPORT", baseName, directoryNames });
+      if (!prepared?.ok) {
+        throw Object.assign(new Error(prepared?.error || "无法准备保存目录"), { code: prepared?.code || "" });
+      }
       setStepProgress("generate", "正在生成 Markdown 与图片…", 28);
       const built = MarkdownExport.buildMarkdown(data, {
         baseName,
-        postFolderName: target.postFolderName,
+        postFolderName: prepared.postFolderName,
         directoryNames,
+        commentStyle: exportOptions.commentStyle,
         document,
         createTurndownService,
         mergeAttachments: (list) => mergeAttachmentLists(list || []),
@@ -4073,11 +4014,16 @@
       setStepProgress("generate", pendingWrites.length > 0
         ? `正在写入 Markdown 与 ${pendingWrites.join("、")}…`
         : "正在写入 Markdown…", 58);
-      const writeResult = await MarkdownExport.writeMarkdownExport(target, {
+      const writeResult = await extensionMessage({
+        type: "XS_WRITE_EXPORT",
+        exportId: prepared.exportId,
         markdown: built.markdown,
-        mediaFiles: built.mediaFiles,
-        emojiFiles: built.emojiFiles,
+        mediaFiles: encodeExportFiles(built.mediaFiles),
+        emojiFiles: encodeExportFiles(built.emojiFiles),
       });
+      if (!writeResult?.ok) {
+        throw Object.assign(new Error(writeResult?.error || "写入导出文件失败"), { code: writeResult?.code || "" });
+      }
       setStepProgress("generate", `已保存 ${writeResult.mdPath}`, 100);
       if (built.stats.failed > 0) {
         warningMessage += `导出完成，但有 ${built.stats.failed} 张图片或封面未能获取，Markdown 中已标注“未能离线保存”。`;
@@ -4107,406 +4053,80 @@
       if (exportSucceeded) {
         finishExportAnimation("success", warningMessage.trim());
       } else {
-        finishExportAnimation("error", openSettingsWithError ? "" : `导出失败：${failureMessage}`);
-        if (openSettingsWithError) void openExportSettingsModal(`导出失败：${failureMessage}`, true);
+        finishExportAnimation("error", "");
+        showExportFailureModal(failureMessage, { directoryError: openSettingsWithError });
       }
     }
   }
 
-  // ─── 完整设置面板（由浏览器工具栏的扩展图标打开） ──────────────────────────
-  const EXPORTER_VERSION = (() => {
-    try { return chrome.runtime.getManifest().version; } catch (_) { return "3.0.0"; }
-  })();
-  const FILENAME_VARIABLES = ["$title", "$uuid", "$date", "$time", "$author"];
-  let settingsSaveTimer = 0;
-  let settingsMessageTimer = 0;
-  let settingsLastValidNames = { ...DEFAULT_DIRECTORY_NAMES };
-
-  function setExportSettingsMessage(text = "", isError = false, autoHide = true) {
-    const element = document.querySelector(`#${EXT_ID}-settings [data-role="settings-message"]`);
-    if (!element) return;
-    if (settingsMessageTimer) window.clearTimeout(settingsMessageTimer);
-    settingsMessageTimer = 0;
-    element.textContent = text;
-    element.classList.toggle("is-error", Boolean(isError));
-    if (text && autoHide) {
-      settingsMessageTimer = window.setTimeout(() => {
-        const current = document.querySelector(`#${EXT_ID}-settings [data-role="settings-message"]`);
-        if (!current) return;
-        current.textContent = "";
-        current.classList.remove("is-error");
-      }, 2600);
-    }
-  }
-
-  function renderFilenameExample(pattern) {
-    const template = String(pattern || "").trim() || "$title";
-    return template
-      .replace(/\$uuid/g, "1234567890123")
-      .replace(/\$title/g, "帖子标题示例")
-      .replace(/\$date/g, "2026-12-16")
-      .replace(/\$time/g, "1430")
-      .replace(/\$author/g, "张三") || "心声帖子";
-  }
-
-  function renderSettingsPreview(modal, names) {
-    if (!modal) return;
-    const patternInput = modal.querySelector('[data-role="filename-pattern"]');
-    const preview = modal.querySelector('[data-role="filename-preview"]');
-    const tree = modal.querySelector('[data-role="output-tree"]');
-    let example = renderFilenameExample(patternInput?.value || "$title");
-    try {
-      if (MarkdownExport) example = MarkdownExport.sanitizeMarkdownBaseName(example);
-    } catch (_) {}
-    if (preview) preview.textContent = `预览：${names.md}/${example}.md`;
-    if (tree) {
-      const md = escapeHtml(names.md);
-      const pic = escapeHtml(names.pic);
-      const emoji = escapeHtml(names.emoji);
-      tree.innerHTML = [
-        "&lt;保存根目录&gt;/",
-        `├─ <b>${md}/</b>                        Markdown 文件`,
-        "│  └─ 帖子标题.md",
-        `├─ <b>${emoji}/</b>                       仅存在表情时创建（跨帖子复用）`,
-        "│  └─ emoji-&lt;内容指纹&gt;.gif",
-        `└─ <b>${pic}/</b>                       仅存在普通图片时创建`,
-        "   └─ 时间戳_随机ID/         每个帖子独立子目录",
-        "      ├─ 001.jpg            含小图、大图、视频封面",
-        "      └─ 002.png",
-      ].join("\n");
-    }
-  }
-
-  function readDirectoryNameInputs(modal) {
-    const raw = {};
-    for (const key of ["md", "pic", "emoji"]) {
-      raw[key] = modal.querySelector(`[data-dir-key="${key}"]`)?.value ?? "";
-    }
-    return raw;
-  }
-
-  function validateDirectoryNameInputs(modal) {
-    const errorElement = modal.querySelector('[data-role="directory-names-error"]');
-    try {
-      if (!MarkdownExport) throw new Error("导出组件尚未加载");
-      const names = MarkdownExport.normalizeDirectoryNames(readDirectoryNameInputs(modal));
-      settingsLastValidNames = names;
-      if (errorElement) {
-        errorElement.hidden = true;
-        errorElement.textContent = "";
-      }
-      return names;
-    } catch (error) {
-      if (errorElement) {
-        errorElement.hidden = false;
-        errorElement.textContent = error?.message || "目录名不合法";
-      }
-      return null;
-    }
-  }
-
-  function persistExporterSettings(modal, { silent = false } = {}) {
-    if (!modal) return false;
-    const names = validateDirectoryNameInputs(modal);
-    if (!names) {
-      if (!silent) setExportSettingsMessage("目录名不合法，设置尚未保存", true);
-      return false;
-    }
-    const patternInput = modal.querySelector('[data-role="filename-pattern"]');
-    const filenamePattern = String(patternInput?.value || "").trim() || "$title";
-    if (typeof chrome === "undefined" || !chrome.storage?.sync) {
-      if (!silent) setExportSettingsMessage("当前环境无法保存扩展设置", true);
-      return false;
-    }
-    const payload = {
-      filenamePattern,
-      directoryNames: names,
-      settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
-    };
-    chrome.storage.sync.set(payload, () => {
-      if (chrome.runtime?.lastError) {
-        if (!silent) setExportSettingsMessage(`保存失败：${chrome.runtime.lastError.message || "未知错误"}`, true, false);
-      } else if (!silent) {
-        setExportSettingsMessage("设置已保存");
-      }
-    });
-    return true;
-  }
-
-  function scheduleExporterSettingsSave(modal, delay = 260) {
-    if (settingsSaveTimer) window.clearTimeout(settingsSaveTimer);
-    settingsSaveTimer = window.setTimeout(() => {
-      settingsSaveTimer = 0;
-      persistExporterSettings(modal);
-    }, delay);
-  }
-
-  function loadSettingsIntoForm(modal) {
-    if (!modal) return;
-    const patternInput = modal.querySelector('[data-role="filename-pattern"]');
-    if (typeof chrome === "undefined" || !chrome.storage?.sync) {
-      if (patternInput) patternInput.value = "$title";
-      renderSettingsPreview(modal, settingsLastValidNames);
-      return;
-    }
-    chrome.storage.sync.get({ filenamePattern: "$title", directoryNames: { ...DEFAULT_DIRECTORY_NAMES } }, (items) => {
-      if (chrome.runtime?.lastError) return;
-      const names = normalizeStoredDirectoryNames(items?.directoryNames);
-      settingsLastValidNames = names;
-      if (patternInput) patternInput.value = typeof items?.filenamePattern === "string" && items.filenamePattern ? items.filenamePattern : "$title";
-      for (const key of ["md", "pic", "emoji"]) {
-        const input = modal.querySelector(`[data-dir-key="${key}"]`);
-        if (input) input.value = names[key];
-      }
-      validateDirectoryNameInputs(modal);
-      renderSettingsPreview(modal, names);
-    });
-  }
-
-  async function refreshExportSettingsModal(modal = document.getElementById(`${EXT_ID}-settings`)) {
-    if (!modal) return;
-    const nameElement = modal.querySelector('[data-role="directory-name"]');
-    const detailElement = modal.querySelector('[data-role="directory-detail"]');
-    const chooseButton = modal.querySelector('[data-role="choose-directory"]');
-    try {
-      const status = await getPageDirectoryStatus();
-      detailElement.classList.remove("is-error");
-      if (status.selected) {
-        nameElement.textContent = status.name || "已选择目录";
-        if (status.permission === "granted") {
-          detailElement.textContent = "已获得写入权限。Markdown、表情和帖子图片会直接写入这个根目录下的对应目录，所有心声帖子共用。推荐直接把该根目录作为 Obsidian 库打开。";
-          chooseButton.textContent = "更换保存根目录";
-          await savePageDirectoryFlags(true, status.name || "");
-        } else {
-          detailElement.textContent = "目录写入权限已失效，请点击右侧按钮重新授权；未授权前不会导出，也不会改写浏览器默认下载目录。";
-          detailElement.classList.add("is-error");
-          chooseButton.textContent = "重新授权目录";
-        }
-      } else {
-        nameElement.textContent = "尚未选择保存根目录";
-        detailElement.textContent = "请选择一个自定义目录作为根目录（推荐直接选择 Obsidian 库根目录）。导出前必须先完成选择；扩展不会写入浏览器默认下载目录。";
-        detailElement.classList.add("is-error");
-        chooseButton.textContent = "选择保存根目录";
-      }
-    } catch (error) {
-      nameElement.textContent = "目录配置读取失败";
-      detailElement.textContent = error?.message || String(error);
-      detailElement.classList.add("is-error");
-    }
-  }
-
-  function closeExportSettingsModal() {
-    const modal = document.getElementById(`${EXT_ID}-settings`);
+  // ─── 导出失败弹窗：展示错误摘要，并提供社区反馈入口 ──────────────────────
+  function closeExportFailureModal() {
+    const modal = document.getElementById(`${EXT_ID}-failure`);
     if (!modal || modal.hidden) return;
-    if (settingsSaveTimer) {
-      window.clearTimeout(settingsSaveTimer);
-      settingsSaveTimer = 0;
-      persistExporterSettings(modal, { silent: true });
-    }
     modal.hidden = true;
     modal.setAttribute("aria-hidden", "true");
     getExporterRoot()?.querySelector('[data-role="export"]')?.focus?.({ preventScroll: true });
   }
 
-  async function openExportSettingsModal(message = "", isError = false) {
-    injectExportSettingsModal();
-    const modal = document.getElementById(`${EXT_ID}-settings`);
-    if (!modal) return;
-    modal.hidden = false;
-    modal.setAttribute("aria-hidden", "false");
-    setExportSettingsMessage("");
-    loadSettingsIntoForm(modal);
-    await refreshExportSettingsModal(modal);
-    if (message) setExportSettingsMessage(message, isError, false);
-    modal.querySelector('[data-role="close-settings"]')?.focus?.({ preventScroll: true });
-  }
-
-  function injectExportSettingsModal() {
-    if (document.getElementById(`${EXT_ID}-settings`)) return;
+  function injectExportFailureModal() {
+    if (document.getElementById(`${EXT_ID}-failure`)) return;
     const modal = document.createElement("div");
-    modal.id = `${EXT_ID}-settings`;
-    modal.className = "xs-settings-modal";
+    modal.id = `${EXT_ID}-failure`;
+    modal.className = "xs-failure-modal";
     modal.hidden = true;
     modal.setAttribute("aria-hidden", "true");
     modal.innerHTML = `
-      <div class="xs-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="${EXT_ID}-settings-title">
-        <header class="xs-settings-header">
-          <div class="xs-settings-brand">
-            <div class="xs-settings-logo" aria-hidden="true">M↓</div>
-            <div class="xs-settings-brand-copy">
-              <h2 class="xs-settings-title" id="${EXT_ID}-settings-title">心声 Markdown 导出助手</h2>
-              <div class="xs-settings-version">v${escapeHtml(EXPORTER_VERSION)} · 只导出 Markdown 与图片 · 本地写入</div>
-            </div>
+      <div class="xs-failure-dialog" role="alertdialog" aria-modal="true" aria-labelledby="${EXT_ID}-failure-title" aria-describedby="${EXT_ID}-failure-message">
+        <div class="xs-failure-head">
+          <div class="xs-failure-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7.2v6.1"></path><path d="M12 16.9h.01"></path><path d="M10.3 4.3 2.8 17.5a1.8 1.8 0 0 0 1.6 2.7h15.2a1.8 1.8 0 0 0 1.6-2.7L13.7 4.3a2 2 0 0 0-3.4 0z"></path></svg>
           </div>
-          <button type="button" class="xs-settings-close" data-role="close-settings" aria-label="关闭设置" title="关闭">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
+          <div class="xs-failure-copy">
+            <div class="xs-failure-eyebrow">导出没有完成</div>
+            <h2 id="${EXT_ID}-failure-title">导出失败</h2>
+          </div>
+          <button type="button" class="xs-failure-close" data-role="close-failure" aria-label="关闭" title="关闭">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
           </button>
-        </header>
-        <div class="xs-settings-body">
-          <section class="xs-settings-hero" aria-label="功能介绍">
-            <div class="xs-settings-hero-eyebrow">功能介绍</div>
-            <div class="xs-settings-hero-title">把心声帖子保存成可长期阅读的 Markdown</div>
-            <p>只导出 Markdown 与图片文件：帖子正文、投票、活动报名、结构化字段、全部评论与楼中楼都会保留。Markdown 中的表情使用等宽内联引用，其余图片全部落盘到每个帖子独立的图片子目录。</p>
-            <div class="xs-settings-hero-tags"><span>只存 Markdown 与图片</span><span>表情跨帖复用</span><span>图片全部落盘</span><span>页面尽量静止</span></div>
-          </section>
-
-          <section class="xs-settings-section">
-            <div class="xs-settings-section-head"><span class="xs-settings-index">01</span><h3>保存目录</h3><span class="xs-settings-section-line"></span></div>
-            <div class="xs-settings-directory-card">
-              <div class="xs-settings-directory-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.6a1.9 1.9 0 0 1 1.9-1.9h4l2 2h7.2a1.9 1.9 0 0 1 1.9 1.9v8a1.9 1.9 0 0 1-1.9 1.9H5.4a1.9 1.9 0 0 1-1.9-1.9z"></path></svg>
-              </div>
-              <div class="xs-settings-directory-copy">
-                <div class="xs-settings-directory-label">固定保存根目录</div>
-                <div class="xs-settings-directory-name" data-role="directory-name">正在读取目录配置…</div>
-                <div class="xs-settings-directory-detail" data-role="directory-detail"></div>
-              </div>
-              <button type="button" class="xs-settings-btn-primary" data-role="choose-directory">选择保存根目录</button>
-            </div>
-            <p class="xs-settings-hint">目录句柄保存在当前心声页面的同源 IndexedDB 中，由同一心声域名下的所有帖子共用；扩展只写入你选择的目录，不会写入浏览器默认下载目录。</p>
-          </section>
-
-          <section class="xs-settings-section">
-            <div class="xs-settings-section-head"><span class="xs-settings-index">02</span><h3>命名设置</h3><span class="xs-settings-section-line"></span></div>
-            <div class="xs-settings-field">
-              <label class="xs-settings-label" for="${EXT_ID}-filename-pattern">Markdown 文件名模板</label>
-              <input type="text" id="${EXT_ID}-filename-pattern" class="xs-settings-input" data-role="filename-pattern" spellcheck="false" autocomplete="off" placeholder="$title" />
-              <div class="xs-settings-chips" role="group" aria-label="插入文件名变量">
-                ${FILENAME_VARIABLES.map((variable) => `<button type="button" class="xs-settings-chip" data-var="${variable}">${variable}</button>`).join("")}
-              </div>
-              <div class="xs-settings-hint">点击变量可插入到光标位置，无需填写 <code>.md</code>；重名时自动使用“标题 (2).md”。</div>
-              <div class="xs-settings-preview" data-role="filename-preview"></div>
-            </div>
-            <div class="xs-settings-field">
-              <div class="xs-settings-label-row">
-                <div class="xs-settings-label">自定义目录名</div>
-                <button type="button" class="xs-settings-link-btn" data-role="reset-directory-names">恢复默认目录名</button>
-              </div>
-              <div class="xs-settings-dir-grid">
-                <label class="xs-settings-dir-field"><span>Markdown 目录</span><input type="text" class="xs-settings-input" data-dir-key="md" spellcheck="false" autocomplete="off" placeholder="md" /></label>
-                <label class="xs-settings-dir-field"><span>表情目录</span><input type="text" class="xs-settings-input" data-dir-key="emoji" spellcheck="false" autocomplete="off" placeholder="emoji" /></label>
-                <label class="xs-settings-dir-field"><span>图片目录</span><input type="text" class="xs-settings-input" data-dir-key="pic" spellcheck="false" autocomplete="off" placeholder="pic" /></label>
-              </div>
-              <div class="xs-settings-inline-error" data-role="directory-names-error" role="alert" hidden></div>
-              <div class="xs-settings-hint">默认是 <code>md</code>、<code>pic</code>、<code>emoji</code>。这里只自定义根目录下的文件夹名：Markdown 文件名由上面的模板决定，图片仍按 <code>001.jpg</code> 递增，表情仍按内容指纹命名。改名只影响之后的导出，不迁移旧文件。</div>
-            </div>
-          </section>
-
-          <section class="xs-settings-section">
-            <div class="xs-settings-section-head"><span class="xs-settings-index">03</span><h3>输出结构与图片规则</h3><span class="xs-settings-section-line"></span></div>
-            <pre class="xs-settings-tree" data-role="output-tree" aria-label="输出目录结构"></pre>
-            <ul class="xs-settings-rules">
-              <li><b>表情</b>：不论大小统一存入表情目录，按内容指纹命名；同一表情在不同帖子、不同楼层出现时复用同一份文件，Markdown 中以内联图片引用并左右留空格。</li>
-              <li><b>其他所有图片</b>：普通小图、大图、视频封面全部保存到图片目录下的帖子独立子目录，Markdown 使用相对路径引用；<b>不再有 Base64 内嵌图片</b>，同一帖子内完全相同的图片只保存一份。</li>
-              <li><b>按需创建目录</b>：没有普通图片时不创建图片目录或空帖子子目录；没有表情时不创建表情目录。Markdown 不内嵌图片后，导出的 Markdown 文件体积更小、加载更快。</li>
-              <li><b>其他内容</b>：不生成 HTML、ZIP、附件文件或完整视频；视频只保留封面，附件只列出名称，投票、活动报名和结构化字段按原格式写入 Markdown。同名 Markdown 不覆盖，自动编号。</li>
-            </ul>
-          </section>
-
-          <section class="xs-settings-section">
-            <div class="xs-settings-section-head"><span class="xs-settings-index">04</span><h3>使用方法</h3><span class="xs-settings-section-line"></span></div>
-            <ol class="xs-settings-steps">
-              <li><b>打开一篇心声帖子</b>：在 Chrome 或 Edge 中打开 <code>https://xinsheng.huawei.com/next/detail/*</code> 详情页并保持登录。</li>
-              <li><b>选择保存根目录</b>：点击浏览器工具栏的扩展图标打开本设置页，在“保存目录”中选择或授权一个根目录；推荐直接选择 Obsidian 库根目录。</li>
-              <li><b>点击下载按钮</b>：关闭设置页，点击页面右下角固定的圆形下载按钮。导出期间按钮外圈会按进度从 0 走到 100%；成功后外圈会再绕按钮完整转一圈并显示 ✓，短暂停留后恢复；失败时外圈变红并显示 ✕，同时给出简短原因。</li>
-              <li><b>查看导出结果</b>：导出完成后，用 Obsidian 打开根目录（或包含根目录的库），在 Markdown 目录中打开对应帖子；不要只把 Markdown 目录单独作为库，也不要在导出后单独移动图片或表情目录。</li>
-            </ol>
-            <div class="xs-settings-note">
-              <div class="xs-settings-note-title">抓取说明</div>
-              <p>导出优先通过心声 API 获取正文、评论、楼中楼与资源信息。API 请求阶段不会滚动、翻页、点击、改动页面或重载页面；随后只读页面补充 API 未提供的置顶标记、特殊评论、投票与活动状态、附件名称等。只有必须触发页面懒加载、翻页或展开才能拿到的数据，才会在评论区执行必要的页面操作，结束后自动恢复原来的评论页与阅读位置，不会刷新或跳转页面。API 完全不可用时回退到页面抓取，确保功能完整。</p>
-            </div>
-          </section>
         </div>
-        <footer class="xs-settings-footer">
-          <div class="xs-settings-message" data-role="settings-message" role="status" aria-live="polite"></div>
-          <div class="xs-settings-feedback">意见建议讨论请到 <a href="https://openxinsheng.com/t/topic/2300" target="_blank" rel="noopener noreferrer">https://openxinsheng.com/t/topic/2300</a></div>
-          <div class="xs-settings-credit">鸣谢：本项目 fork 自原作者 <a href="https://github.com/buggg-hfc/xinsheng-exporter" target="_blank" rel="noopener noreferrer">buggg-hfc/xinsheng-exporter</a>，感谢原作者的无私付出。</div>
-        </footer>
+        <p class="xs-failure-message" data-role="failure-message" id="${EXT_ID}-failure-message"></p>
+        <p class="xs-failure-hint">可以先重试，或检查保存目录与帖子页面是否仍然可用。如果问题还在，到心声社区反馈，帮助我们定位原因。</p>
+        <div class="xs-failure-actions">
+          <button type="button" class="xs-failure-btn xs-failure-btn-settings" data-role="failure-settings" hidden>设置保存目录</button>
+          <a class="xs-failure-btn xs-failure-btn-feedback" data-role="failure-feedback" href="https://openxinsheng.com/t/topic/2300" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H8l-4 2 1.1-4.2A7.5 7.5 0 1 1 20 11.5z"></path><path d="M8.5 10.8h7M8.5 14h4.5"></path></svg>
+            去社区反馈
+          </a>
+          <button type="button" class="xs-failure-btn xs-failure-btn-close" data-role="close-failure">关闭</button>
+        </div>
       </div>`;
 
-    modal.querySelectorAll('[data-role="close-settings"]').forEach((button) => button.addEventListener("click", closeExportSettingsModal));
+    modal.querySelectorAll('[data-role="close-failure"]').forEach((button) => button.addEventListener("click", closeExportFailureModal));
     modal.addEventListener("click", (event) => {
-      if (event.target === modal) closeExportSettingsModal();
+      if (event.target === modal) closeExportFailureModal();
     });
-
-    const chooseButton = modal.querySelector('[data-role="choose-directory"]');
-    chooseButton?.addEventListener("click", async () => {
-      chooseButton.disabled = true;
-      setExportSettingsMessage("请在弹出的窗口中选择目录并允许写入…", false, false);
-      try {
-        const result = await chooseOrAuthorizePageDirectory();
-        await refreshExportSettingsModal(modal);
-        setExportSettingsMessage(result.reauthorized ? "保存目录已重新授权。" : "保存目录已更新；所有心声帖子共用此目录。");
-      } catch (error) {
-        if (error?.name !== "AbortError") setExportSettingsMessage(error?.message || "选择目录失败", true, false);
-        else setExportSettingsMessage("");
-      } finally {
-        chooseButton.disabled = false;
-      }
+    modal.querySelector('[data-role="failure-settings"]')?.addEventListener("click", async () => {
+      closeExportFailureModal();
+      const result = await extensionMessage({ type: "XS_OPEN_OPTIONS" });
+      if (result && result.ok === false) console.warn(`[${EXT_ID}] open options failed`, result.error || "unknown");
     });
-
-    const patternInput = modal.querySelector('[data-role="filename-pattern"]');
-    patternInput?.addEventListener("input", () => {
-      renderSettingsPreview(modal, settingsLastValidNames);
-      scheduleExporterSettingsSave(modal);
+    modal.querySelector('[data-role="failure-feedback"]')?.addEventListener("click", () => {
+      window.setTimeout(closeExportFailureModal, 120);
     });
-    patternInput?.addEventListener("change", () => {
-      const value = String(patternInput.value || "").trim() || "$title";
-      if (patternInput.value !== value) patternInput.value = value;
-      renderSettingsPreview(modal, settingsLastValidNames);
-      scheduleExporterSettingsSave(modal, 0);
-    });
-    modal.querySelectorAll("[data-var]").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        if (!patternInput) return;
-        const variable = chip.dataset.var || "";
-        const start = patternInput.selectionStart ?? patternInput.value.length;
-        const end = patternInput.selectionEnd ?? patternInput.value.length;
-        const value = patternInput.value;
-        patternInput.value = value.slice(0, start) + variable + value.slice(end);
-        patternInput.selectionStart = patternInput.selectionEnd = start + variable.length;
-        patternInput.focus();
-        renderSettingsPreview(modal, settingsLastValidNames);
-        scheduleExporterSettingsSave(modal);
-      });
-    });
-
-    modal.querySelectorAll("[data-dir-key]").forEach((input) => {
-      input.addEventListener("input", () => {
-        const names = validateDirectoryNameInputs(modal);
-        if (!names) {
-          setExportSettingsMessage("目录名不合法，请修正后再导出", true, false);
-          return;
-        }
-        setExportSettingsMessage("");
-        renderSettingsPreview(modal, names);
-        scheduleExporterSettingsSave(modal);
-      });
-      input.addEventListener("blur", () => {
-        const key = input.dataset.dirKey;
-        const names = validateDirectoryNameInputs(modal);
-        if (names) {
-          input.value = names[key];
-          renderSettingsPreview(modal, names);
-        } else if (!String(input.value || "").trim()) {
-          input.value = DEFAULT_DIRECTORY_NAMES[key] || "";
-          const fixed = validateDirectoryNameInputs(modal);
-          if (fixed) renderSettingsPreview(modal, fixed);
-        }
-      });
-    });
-    modal.querySelector('[data-role="reset-directory-names"]')?.addEventListener("click", () => {
-      for (const key of ["md", "pic", "emoji"]) {
-        const input = modal.querySelector(`[data-dir-key="${key}"]`);
-        if (input) input.value = DEFAULT_DIRECTORY_NAMES[key];
-      }
-      settingsLastValidNames = { ...DEFAULT_DIRECTORY_NAMES };
-      validateDirectoryNameInputs(modal);
-      renderSettingsPreview(modal, settingsLastValidNames);
-      scheduleExporterSettingsSave(modal, 0);
-    });
-
     document.documentElement.appendChild(modal);
+  }
+
+  function showExportFailureModal(message, { directoryError = false } = {}) {
+    injectExportFailureModal();
+    const modal = document.getElementById(`${EXT_ID}-failure`);
+    if (!modal) return;
+    const messageElement = modal.querySelector('[data-role="failure-message"]');
+    if (messageElement) messageElement.textContent = message || "导出过程中发生了未知错误。";
+    const settingsButton = modal.querySelector('[data-role="failure-settings"]');
+    if (settingsButton) settingsButton.hidden = !directoryError;
+    modal.hidden = false;
+    modal.setAttribute("aria-hidden", "false");
+    modal.querySelector('[data-role="failure-feedback"]')?.focus?.({ preventScroll: true });
   }
 
   function createExporterRoot() {
@@ -4554,17 +4174,10 @@
 
   function start() {
     injectButton();
-    injectExportSettingsModal();
-    if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
-      chrome.runtime.onMessage.addListener((message) => {
-        if (message?.type === "XS_OPEN_SETTINGS") {
-          void openExportSettingsModal();
-        }
-        return false;
-      });
-    }
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") closeExportSettingsModal();
+      if (event.key !== "Escape") return;
+      const failureModal = document.getElementById(`${EXT_ID}-failure`);
+      if (failureModal && !failureModal.hidden) closeExportFailureModal();
     });
   }
 

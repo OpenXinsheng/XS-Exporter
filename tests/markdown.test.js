@@ -177,7 +177,8 @@ test("完整 Markdown：正文元信息、所有普通图片落盘、仅表情�
   const md = result.markdown;
   assert.ok(md.startsWith("# 升级版 测试\n"));
   assert.ok(md.includes("**作者：** 张三 · **发布时间：** 2026-12-16 10:00"));
-  assert.ok(md.includes("**原文链接：** <https://xinsheng.huawei.com/next/detail/abc?uuid=u1>"));
+  assert.ok(md.includes("[原文链接](https://xinsheng.huawei.com/next/detail/abc?uuid=u1)"));
+  assert.equal(md.includes("**原文链接：**"), false, "原文链接以文字超链接显示");
   assert.match(md, /\*\*阅读：\*\* 123 · \*\*点赞：\*\* 7 · \*\*点踩：\*\* 0 · \*\*评论：\*\* 2 · \*\*导出时间：\*\* /);
   assert.equal(md.includes("> **作者：**"), false);
   assert.match(md, /## 正文/);
@@ -509,4 +510,131 @@ const y = 2;</code></pre>
   assert.ok(md.includes("```\n    const x = 1;\n    const y = 2;\n    ```"));
   // 不同评论之间仍保留正常间距。
   assert.ok(md.includes("评论第三段。\n\n    > 引用第一段。"));
+});
+
+test("评论内部保持硬换行；评论与子回复之间只插入一个 8px 间隔块", () => {
+  const data = {
+    post: { title: "评论间距", contentHtml: "<p>正文。</p>" },
+    comments: [
+      {
+        author: "甲",
+        floor: "2楼",
+        time: "2026-12-17 10:00",
+        contentHtml: "<p>甲的第一段。</p><p>甲的第二段。</p>",
+        childComments: [
+          {
+            author: "乙",
+            time: "2026-12-17 10:01",
+            contentHtml: "<p>乙的回复。</p>",
+            childComments: [
+              { author: "丁", time: "2026-12-17 10:03", contentHtml: "<p>丁的回复。</p>" },
+            ],
+          },
+          { author: "丙", time: "2026-12-17 10:02", contentHtml: "<p>丙的回复。</p>" },
+        ],
+      },
+      { author: "戊", floor: "3楼", time: "2026-12-17 10:04", contentHtml: "<p>戊的评论。</p>" },
+    ],
+  };
+  const result = core.buildMarkdown(data, {
+    baseName: "评论间距",
+    postFolderName: FOLDER,
+    document: dom.window.document,
+    createTurndownService,
+  });
+  const md = result.markdown;
+  const gap = '<div style="height:8px"></div>';
+  assert.equal(md.split(gap).length - 1, 5, "每条评论/回复各有一个间隔块，共 5 个");
+  assert.ok(md.includes(`1. 甲 · 2楼 · 2026-12-17 10:00  \n    甲的第一段。  \n    甲的第二段。\n\n    ${gap}\n\n    1. 乙 · 2026-12-17 10:01  \n        乙的回复。\n\n        ${gap}\n\n        1. 丁 · 2026-12-17 10:03  \n            丁的回复。\n\n            ${gap}\n\n    2. 丙 · 2026-12-17 10:02  \n        丙的回复。\n\n        ${gap}\n\n2. 戊 · 3楼 · 2026-12-17 10:04  \n    戊的评论。\n\n    ${gap}`));
+  assert.equal(md.includes("甲的第一段。\n\n    甲的第二段。"), false, "评论内部仍应硬换行，不出现空行");
+  assert.equal(md.includes("乙的回复。\n\n        丁的回复。"), false, "子回复的正文也保持紧凑");
+});
+
+test("被标记为外链的图片不落盘、不计失败，Markdown 保留原始外链", () => {
+  const result = core.buildMarkdown({
+    post: {
+      title: "外链图片",
+      contentHtml: '<p>外链：<img src="https://example.com/photos/outer.png" data-xs-external-image="1" alt="外链图"></p>',
+    },
+    comments: [
+      {
+        author: "甲",
+        time: "2026-12-17 10:00",
+        contentHtml: '<p>评论外链：<img src="https://example.com/comment.gif" data-xs-external-image="1" alt="评论外链图"></p>',
+      },
+    ],
+  }, {
+    baseName: "外链图片",
+    postFolderName: FOLDER,
+    document: dom.window.document,
+    createTurndownService,
+  });
+  assert.ok(result.markdown.includes("![外链图](https://example.com/photos/outer.png)"));
+  assert.ok(result.markdown.includes("![评论外链图](https://example.com/comment.gif)"));
+  assert.equal(result.markdown.includes("未能离线保存"), false);
+  assert.deepEqual(Object.keys(result.mediaFiles), []);
+  assert.deepEqual(Object.keys(result.emojiFiles), []);
+  assert.equal(result.stats.failed, 0);
+  assert.equal(result.stats.savedFiles, 0);
+  assert.equal(result.stats.emojiFiles, 0);
+});
+
+test("支持 01–05 五种回帖格式：默认编号楼层，未知值回退默认", () => {
+  const data = {
+    post: { title: "格式示例", contentHtml: "<p>正文。</p>" },
+    comments: [
+      {
+        author: "甲", floor: "2楼", time: "2026-12-17 10:00", likeCount: "2", replyCount: "2",
+        contentHtml: "<p>第一段。</p><p>第二段。</p>",
+        childComments: [
+          {
+            author: "乙", time: "2026-12-17 10:01", likeCount: "1", contentHtml: "<p>回复正文。</p>",
+            childComments: [
+              { author: "丁", time: "2026-12-17 10:03", contentHtml: "<p>回复的回复。</p>" },
+            ],
+          },
+          { author: "丙", time: "2026-12-17 10:02", contentHtml: "<p>另一条回复。</p>" },
+        ],
+      },
+      { author: "戊", floor: "3楼", time: "2026-12-17 10:04", contentHtml: "<p>第二条评论。</p>" },
+    ],
+  };
+  const build = (commentStyle) => core.buildMarkdown(data, {
+    baseName: "格式示例",
+    postFolderName: FOLDER,
+    document: dom.window.document,
+    createTurndownService,
+    commentStyle,
+  });
+
+  assert.deepEqual(core.COMMENT_STYLES.map((style) => style.id), ["indent", "flat", "quote", "callout", "ordered"]);
+  assert.ok(core.COMMENT_STYLES.every((style) => Object.keys(style).sort().join(",") === "id,index,label"));
+  assert.equal(core.normalizeCommentStyle("unknown"), "ordered");
+  assert.equal(core.normalizeCommentStyle("flat"), "flat");
+
+  const defaultResult = build(undefined);
+  assert.equal(defaultResult.commentStyle, "ordered");
+  assert.ok(defaultResult.markdown.includes("1. 甲 · 2楼 · 2026-12-17 10:00 · 点赞 2 · 回复 2  \n    第一段。  \n    第二段。"));
+  assert.ok(defaultResult.markdown.includes("    1. 乙 · 2026-12-17 10:01 · 点赞 1  \n        回复正文。"));
+  assert.ok(defaultResult.markdown.includes('    <div style="height:8px"></div>'));
+
+  const indent = build("indent").markdown;
+  assert.ok(indent.includes("甲 · 2楼 · 2026-12-17 10:00 · 点赞 2 · 回复 2  \n第一段。  \n第二段。"));
+  assert.ok(indent.includes("\u200B" + "\u00A0".repeat(4) + "↳ 乙 · 2026-12-17 10:01 · 点赞 1  \n\u200B" + "\u00A0".repeat(4) + "回复正文。"));
+  assert.ok(indent.includes("\u200B" + "\u00A0".repeat(8) + "↳ 丁 · 2026-12-17 10:03  \n\u200B" + "\u00A0".repeat(8) + "回复的回复。"));
+  assert.equal(indent.includes("1. 甲"), false);
+
+  const flat = build("flat").markdown;
+  assert.ok(flat.includes("↳ 乙 回复 甲 · 2026-12-17 10:01 · 点赞 1  \n回复正文。"));
+  assert.ok(flat.includes("↳↳ 丁 回复 乙 · 2026-12-17 10:03  \n回复的回复。"));
+  assert.ok(flat.includes("\n\n---\n\n戊 · 3楼 · 2026-12-17 10:04  \n第二条评论。"));
+
+  const quote = build("quote").markdown;
+  assert.ok(quote.includes("> 乙 · 2026-12-17 10:01 · 点赞 1  \n> 回复正文。"));
+  assert.ok(quote.includes("> > 丁 · 2026-12-17 10:03  \n> > 回复的回复。"));
+
+  const callout = build("callout").markdown;
+  assert.ok(callout.includes("> [!quote] 回复 3 条\n> ↳ 乙 · 2026-12-17 10:01 · 点赞 1  \n> 回复正文。"));
+  assert.ok(callout.includes("> ↳↳ 丁 回复 乙 · 2026-12-17 10:03  \n> 回复的回复。"));
+  assert.ok(callout.includes("\n\n戊 · 3楼 · 2026-12-17 10:04  \n第二条评论。"));
 });

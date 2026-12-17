@@ -6,6 +6,20 @@
   const DIRECTORY_LABELS = Object.freeze({ md: "Markdown", pic: "图片", emoji: "表情" });
   const MAX_DIRECTORY_NAME_LENGTH = 64;
   const RESERVED_WINDOWS_NAMES = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+  // 回帖呈现格式。05「编号楼层」为 v2.1.2 以来用户选定的默认格式。
+  const COMMENT_STYLES = Object.freeze([
+    Object.freeze({ id: "indent", index: "01", label: "极简缩进" }),
+    Object.freeze({ id: "flat", index: "02", label: "扁平回复标签" }),
+    Object.freeze({ id: "quote", index: "03", label: "引用块缩进" }),
+    Object.freeze({ id: "callout", index: "04", label: "Callout 回复组" }),
+    Object.freeze({ id: "ordered", index: "05", label: "编号楼层" }),
+  ]);
+  const COMMENT_STYLE_IDS = new Set(COMMENT_STYLES.map((style) => style.id));
+
+  function normalizeCommentStyle(value) {
+    const id = String(value || "").trim();
+    return COMMENT_STYLE_IDS.has(id) ? id : "ordered";
+  }
 
   const MIME_EXTENSIONS = Object.freeze({
     "image/jpeg": "jpg",
@@ -465,11 +479,15 @@
         titleNode.appendChild(strong);
         replacement.appendChild(titleNode);
 
-        const media = poster ? registerMarkdownImage(registry, poster) : null;
-        if (media) {
+        const posterImage = card.querySelector(".xs-video-poster img");
+        const posterIsExternal = posterImage?.getAttribute("data-xs-external-image") === "1"
+          && /^https?:\/\//i.test(poster);
+        const media = poster && !posterIsExternal ? registerMarkdownImage(registry, poster) : null;
+        const remotePoster = !media && posterIsExternal ? poster : "";
+        if (media || remotePoster) {
           const image = inertDocument.createElement("img");
           // 必须用 setAttribute：image.src 属性会把相对路径解析成心声页面 URL。
-          image.setAttribute("src", media.src);
+          image.setAttribute("src", media ? media.src : remotePoster);
           image.setAttribute("alt", `${title}封面`);
           image.setAttribute("data-xs-markdown-asset", "done");
           replacement.appendChild(image);
@@ -494,7 +512,17 @@
       for (const image of Array.from(box.querySelectorAll("img"))) {
         if (image.getAttribute("data-xs-markdown-asset") === "done") continue;
         const src = image.getAttribute("src") || "";
+        const externalImage = image.getAttribute("data-xs-external-image") === "1" && /^https?:\/\//i.test(src);
         const emoji = isEmojiImage(image);
+        if (externalImage) {
+          // 外链图（内容脚本已标记）不下载、不落盘，只保留原始 URL；
+          // 表情仍输出为等宽内联 HTML，普通图片交给 Turndown 生成标准 Markdown。
+          image.removeAttribute("srcset");
+          image.removeAttribute("data-srcset-first");
+          image.setAttribute("data-xs-markdown-asset", "done");
+          if (emoji) image.setAttribute("data-xs-markdown-emoji", "1");
+          continue;
+        }
         const media = emoji
           ? registerMarkdownEmoji(registry, src)
           : registerMarkdownImage(registry, src);
@@ -536,29 +564,47 @@
       return markdown.replace(/\n{4,}/g, "\n\n\n").trim();
     }
 
-    function renderCommentNode(comment, depth = 0, context = {}) {
+    function commentStatsParts(comment) {
+      const parts = [];
+      const time = compactMetaText(comment?.time);
+      if (time) parts.push(time);
+      const likeCount = compactMetaText(comment?.likeCount);
+      if (hasDisplayCount(likeCount)) parts.push(`点赞 ${likeCount}`);
+      const dislikeCount = compactMetaText(comment?.dislikeCount);
+      if (hasDisplayCount(dislikeCount)) parts.push(`点踩 ${dislikeCount}`);
+      const replyCount = compactMetaText(comment?.replyCount);
+      if (hasDisplayCount(replyCount)) parts.push(`回复 ${replyCount}`);
+      return parts;
+    }
+
+    function commentMetaParts(comment, depth = 0, context = {}) {
       const isTopLevel = depth === 0;
-      const metaParts = [];
-      if (isTopLevel && comment?.isPinned) metaParts.push("置顶");
+      const parts = [];
+      if (isTopLevel && comment?.isPinned) parts.push("置顶");
       const author = compactMetaText(comment?.author) || "匿名用户";
-      metaParts.push(escapeMarkdownInline(author));
+      parts.push(escapeMarkdownInline(author));
       if (isTopLevel) {
         const floor = compactMetaText(comment?.floor) || `${(context.index ?? 0) + 1}楼`;
-        metaParts.push(floor);
+        parts.push(floor);
       }
-      const time = compactMetaText(comment?.time);
-      if (time) metaParts.push(time);
-      const likeCount = compactMetaText(comment?.likeCount);
-      if (hasDisplayCount(likeCount)) metaParts.push(`点赞 ${likeCount}`);
-      const dislikeCount = compactMetaText(comment?.dislikeCount);
-      if (hasDisplayCount(dislikeCount)) metaParts.push(`点踩 ${dislikeCount}`);
-      const replyCount = compactMetaText(comment?.replyCount);
-      if (hasDisplayCount(replyCount)) metaParts.push(`回复 ${replyCount}`);
+      parts.push(...commentStatsParts(comment));
+      return parts;
+    }
 
+    function commentBodyParts(comment) {
       // 仅评论/楼中楼使用紧凑段落；帖子正文继续保持原始空行分段。
       const bodyParts = [offlineHtmlToMarkdown(comment?.contentHtml, { compactParagraphs: true }) || "（内容为空）"];
       const attachmentText = markdownAttachments(comment?.attachments, options.mergeAttachments);
       if (attachmentText) bodyParts.push(attachmentText);
+      return bodyParts;
+    }
+
+    function commentBodyText(comment) {
+      return commentBodyParts(comment).join("\n\n");
+    }
+
+    function renderCommentNode(comment, depth = 0, context = {}) {
+      const metaParts = commentMetaParts(comment, depth, context);
       // 05｜编号楼层：每一级回复都用 Markdown 有序列表表达。写入明确的同级序号
       // （1.、2.、3.…）而不是全部写 1.：Obsidian 阅读视图会自动编号，但实时预览
       // 在未激活的列表项里会照抄源码，显式序号可让两种视图都显示正确楼层）。
@@ -568,8 +614,15 @@
       const contentIndent = "    ".repeat(depth + 1);
       const listNumber = Number.isSafeInteger(context?.number) && context.number > 0 ? context.number : 1;
       const metaLine = `${listIndent}${listNumber}. ${metaParts.join(" · ")}  `;
-      const bodyLines = bodyParts.join("\n\n").split("\n").map((line) => (line ? `${contentIndent}${line}` : ""));
-      let block = [metaLine, ...bodyLines].join("\n");
+      const bodyLines = commentBodyText(comment).split("\n").map((line) => (line ? `${contentIndent}${line}` : ""));
+      // 评论内部继续使用硬换行紧凑排版；只在每条评论自己的正文后、子回复/下一条评论前
+      // 放一个 8px 的不可见 HTML 间隔块。放在列表项内部，因此不会破坏编号和缩进，
+      // 在 Obsidian 的阅读视图与实时预览中都会渲染成稳定的“一点间隙”，不会像
+      // &nbsp; 空段那样在实时预览中露出源码，也不会把间距叠加成一大段空白。
+      // 间距插在子回复列表之前：父评论正文→第一条子回复、子回复之间、子树→下一条评论
+      // 都恰好只经过一个间隔块；间隔块不属于评论正文，compactCommentParagraphs 不受影响。
+      const commentGap = `${contentIndent}<div style="height:8px"></div>`;
+      let block = [metaLine, ...bodyLines, "", commentGap].join("\n");
       const children = Array.isArray(comment?.childComments) ? comment.childComments : [];
       if (children.length) {
         // 子回复继续嵌套有序列表；回复的回复再嵌套一级，不再使用引用块竖线或列表圆点。
@@ -580,12 +633,106 @@
       return block;
     }
 
+    // 01｜极简缩进：顶层是普通段落；子回复用零宽字符 + NBSP 保留不可见缩进，并加 ↳。
+    function renderMinimalCommentNode(comment, depth = 0, context = {}) {
+      const meta = `${depth ? "↳ " : ""}${commentMetaParts(comment, depth, context).join(" · ")}`;
+      const prefix = depth ? `\u200B${"\u00A0".repeat(depth * 4)}` : "";
+      const body = commentBodyText(comment).split("\n").map((line) => `${prefix}${line}`).join("\n");
+      let block = `${prefix}${meta}  \n${body}`;
+      const children = Array.isArray(comment?.childComments) ? comment.childComments : [];
+      if (children.length) {
+        block += "\n\n" + children
+          .map((child) => renderMinimalCommentNode(child, depth + 1))
+          .join("\n\n");
+      }
+      return block;
+    }
+
+    // 02｜扁平回复标签：不缩进，用 ↳/↳↳ 和“回复 某人”标明层级，顶层评论之间用分隔线。
+    function renderFlatThread(comment, index) {
+      const blocks = [];
+      function visit(node, depth, parent) {
+        let metaParts;
+        if (depth === 0) {
+          metaParts = commentMetaParts(node, 0, { index });
+        } else {
+          const author = escapeMarkdownInline(compactMetaText(node?.author) || "匿名用户");
+          const parentAuthor = escapeMarkdownInline(compactMetaText(parent?.author) || "匿名用户");
+          metaParts = [`${"↳".repeat(depth)} ${author} 回复 ${parentAuthor}`, ...commentStatsParts(node)];
+        }
+        blocks.push(`${metaParts.join(" · ")}  \n${commentBodyText(node)}`);
+        for (const child of Array.isArray(node?.childComments) ? node.childComments : []) {
+          visit(child, depth + 1, node);
+        }
+      }
+      visit(comment, 0, null);
+      return blocks.join("\n\n");
+    }
+
+    // 03｜引用块缩进：子回复及更深层用标准 Markdown 引用块表达真实缩进。
+    function renderQuoteComment(comment, depth = 0, context = {}) {
+      const prefix = depth ? "> ".repeat(depth) : "";
+      const own = `${commentMetaParts(comment, depth, context).join(" · ")}  \n${commentBodyText(comment)}`;
+      let block = depth
+        ? own.split("\n").map((line) => (line ? `${prefix}${line}` : prefix.trimEnd())).join("\n")
+        : own;
+      const children = Array.isArray(comment?.childComments) ? comment.childComments : [];
+      if (children.length) {
+        const separator = depth ? `\n${prefix.trimEnd()}\n` : "\n\n";
+        block += separator + children
+          .map((child) => renderQuoteComment(child, depth + 1))
+          .join(separator);
+      }
+      return block;
+    }
+
+    // 04｜Callout 回复组：一级评论保留普通段落，其下全部回复收进一个引用 Callout 卡片。
+    function renderCalloutComment(comment, index) {
+      const root = `${commentMetaParts(comment, 0, { index }).join(" · ")}  \n${commentBodyText(comment)}`;
+      const replies = [];
+      function visit(parent, depth) {
+        for (const child of Array.isArray(parent?.childComments) ? parent.childComments : []) {
+          replies.push({ comment: child, depth, parent });
+          visit(child, depth + 1);
+        }
+      }
+      visit(comment, 1);
+      if (!replies.length) return root;
+      const lines = [`> [!quote] 回复 ${replies.length} 条`];
+      replies.forEach(({ comment: reply, depth, parent }, replyIndex) => {
+        if (replyIndex > 0) lines.push(">");
+        const author = escapeMarkdownInline(compactMetaText(reply?.author) || "匿名用户");
+        const parentAuthor = escapeMarkdownInline(compactMetaText(parent?.author) || "匿名用户");
+        const parts = [`${"↳".repeat(depth)} ${author}${depth > 1 ? ` 回复 ${parentAuthor}` : ""}`, ...commentStatsParts(reply)];
+        lines.push(`> ${parts.join(" · ")}  `);
+        for (const line of commentBodyText(reply).split("\n")) lines.push(line ? `> ${line}` : ">");
+      });
+      return `${root}\n\n${lines.join("\n")}`;
+    }
+
+    function renderCommentsByStyle(comments, style) {
+      switch (normalizeCommentStyle(style)) {
+        case "indent":
+          return comments.map((comment, index) => renderMinimalCommentNode(comment, 0, { index })).join("\n\n");
+        case "flat":
+          return comments.map((comment, index) => renderFlatThread(comment, index)).join("\n\n---\n\n");
+        case "quote":
+          return comments.map((comment, index) => renderQuoteComment(comment, 0, { index })).join("\n\n");
+        case "callout":
+          return comments.map((comment, index) => renderCalloutComment(comment, index)).join("\n\n");
+        default:
+          return comments
+            .map((comment, index) => renderCommentNode(comment, 0, { index, number: index + 1 }))
+            .join("\n\n");
+      }
+    }
+
     const lines = [`# ${escapeMarkdownInline(post.title || "心声帖子导出")}`, ""];
     const headerPrimary = [
       compactMetaText(post.author) ? `**作者：** ${escapeMarkdownInline(compactMetaText(post.author))}` : "",
       compactMetaText(post.publishTime) ? `**发布时间：** ${compactMetaText(post.publishTime)}` : "",
     ].filter(Boolean).join(" · ");
-    const headerLink = post.url ? `**原文链接：** <${String(post.url).replace(/>/g, "%3E")}>` : "";
+    const headerLink = post.url ? `[原文链接](${String(post.url).replace(/\)/g, "%29")})` : "";
     const headerStats = [
       ["阅读", post.browseCount],
       ["点赞", post.likeCount || post.topicActions?.like],
@@ -608,10 +755,9 @@
     lines.push("## 回帖", "");
 
     const comments = Array.isArray(data?.comments) ? data.comments : [];
+    const commentStyle = normalizeCommentStyle(options.commentStyle);
     if (comments.length) {
-      lines.push(comments
-        .map((comment, index) => renderCommentNode(comment, 0, { index, number: index + 1 }))
-        .join("\n\n"), "");
+      lines.push(renderCommentsByStyle(comments, commentStyle), "");
     }
 
     const markdown = `${lines.join("\n").replace(/\n{4,}/g, "\n\n\n").trim()}\n`;
@@ -619,6 +765,7 @@
       filename: `${safeBase}.md`,
       baseName: safeBase,
       postFolderName,
+      commentStyle,
       markdown,
       mediaFiles: registry.files,
       emojiFiles: registry.emojiFiles,
@@ -892,6 +1039,8 @@
 
   const api = Object.freeze({
     DEFAULT_DIRECTORY_NAMES,
+    COMMENT_STYLES,
+    normalizeCommentStyle,
     normalizeDirectoryName,
     normalizeDirectoryNames,
     parseDataUrl,

@@ -73,13 +73,18 @@ function buildApiData(port, timestamps) {
     `<p>小表情：</p><p>[img::::img-small:::small::]</p>`,
     `<p>大图一：</p><p>[img::::img-large:::one::]</p>`,
     `<p>重复引用同一张大图：</p><p>[img::::img-large:::two::]</p>`,
+    `<p>外链图片：</p><p>[img::::img-external:::external::]</p>`,
     `<p>视频卡片：</p><p>[::::video::vid-1::::]</p>`,
   ].join("\n");
   const post = {
     title: "E2E 升级版帖子",
+    subtitle: "端到端副标题",
+    summary: "端到端摘要",
+    byliner: "发帖人甲",
     fields: [
       { fieldType: "CONTENT", fieldName: "内容", fieldValue: rawContent },
       { fieldType: "TITLE_HASHTAG", fieldName: "标题", fieldValue: "E2E 升级版帖子" },
+      { fieldType: "ARTICLE", fieldName: "文章帖", fieldValue: JSON.stringify({ subtitle: "端到端副标题", byliner: "发帖人甲", summary: "端到端摘要" }) },
     ],
     createTime: timestamps.post,
     viewCount: 321,
@@ -87,10 +92,11 @@ function buildApiData(port, timestamps) {
     dislikeCount: 1,
     commentCount: 2,
     sectionName: "端到端测试分区",
-    author: { maskName: "发帖人甲", maskId: "m-author", faceUrl: "" },
+    author: { maskName: "官方账号", maskId: "m-author", faceUrl: "" },
     images: [
       { id: "img-small", url: smallUrl, description: "小表情" },
       { id: "img-large", url: largeUrl, description: "大图" },
+      { id: "img-external", url: "https://example.com/external-photo.png", description: "外链图片" },
     ],
     videos: [{ id: "vid-1", imgUrl: coverUrl, fileName: "演示视频", introduction: "视频简介" }],
   };
@@ -192,6 +198,7 @@ async function startTestServer() {
     "<style>body{margin:0;padding:24px;font-family:sans-serif;min-height:2800px}.spacer{height:1350px}.comment-card{min-height:120px;margin:24px 0;padding:14px;border:1px solid #ddd;border-radius:8px}.comment-set-top{display:inline-block;margin-left:8px;color:#e87523}</style></head>",
     "<body><main><h1 class=\"topic-title\"><span class=\"title\">E2E 升级版帖子</span></h1>",
     "<p>这是本地端到端测试页面，不是真实心声内容。</p><div class=\"spacer\"></div>",
+    "<div class=\"comment-top\"><ul class=\"comment-sort\"><li class=\"sort-class active\">默认</li><li class=\"sort-class\">最热</li></ul></div>",
     "<section id=\"comments-dom\">",
     "<div class=\"comment-card commment_card_c1\" id=\"comment-c1\">",
     "<div class=\"left\"></div>",
@@ -322,37 +329,29 @@ async function readOpfsTree(page, rootName) {
   }, { rootName });
 }
 
-async function installOpfsExportRoot(page, rootName) {
-  return page.evaluate(async (name) => {
+async function installExtensionOpfsExportRoot(optionsPage, rootName) {
+  return optionsPage.evaluate(async (name) => {
     const opfs = await navigator.storage.getDirectory();
     const root = await opfs.getDirectoryHandle(name, { create: true });
-    await new Promise((resolve, reject) => {
-      const request = indexedDB.open("xinsheng-post-exporter", 1);
-      request.onupgradeneeded = () => {
-        if (!request.result.objectStoreNames.contains("handles")) request.result.createObjectStore("handles");
-      };
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const db = request.result;
-        const transaction = db.transaction("handles", "readwrite");
-        transaction.objectStore("handles").put(root, "exportDirectory");
-        transaction.oncomplete = () => { db.close(); resolve(); };
-        transaction.onerror = () => { db.close(); reject(transaction.error); };
-      };
-    });
+    await globalThis.XinshengDirectoryStore.writeDirectoryHandle(root);
     return root.name;
   }, rootName);
 }
 
-async function openSettingsLikeToolbarClick(serviceWorker) {
-  // 与 background.js 的 chrome.action.onClicked 使用同一条消息；无头浏览器无法点击浏览器工具栏。
-  return serviceWorker.evaluate(async () => {
-    const tabs = await chrome.tabs.query({});
-    const tab = tabs.find((item) => item.url && item.url.includes("/next/detail/e2e-test"));
-    if (!tab) throw new Error("未找到心声测试帖子标签页");
-    await chrome.tabs.sendMessage(tab.id, { type: "XS_OPEN_SETTINGS" });
-    return { id: tab.id, url: tab.url };
-  });
+async function openLocalOptionsPage(context, serviceWorker, extensionId) {
+  const optionsUrl = `chrome-extension://${extensionId}/options.html`;
+  const existing = context.pages().find((page) => page.url().startsWith(optionsUrl));
+  if (existing) return existing;
+  const pagePromise = context.waitForEvent("page", { timeout: 7000 }).catch(() => null);
+  await serviceWorker.evaluate(() => chrome.runtime.openOptionsPage());
+  let page = await pagePromise;
+  if (!page) {
+    page = await context.newPage();
+    await page.goto(optionsUrl, { waitUntil: "domcontentloaded" });
+  }
+  await page.waitForLoadState("domcontentloaded");
+  await page.locator("#filename-pattern").waitFor({ state: "visible", timeout: 15000 });
+  return page;
 }
 
 async function storageGet(serviceWorker, keys) {
@@ -366,7 +365,7 @@ async function storageGet(serviceWorker, keys) {
 
 const browserPath = findChromiumBrowser();
 
-test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏设置页、自定义目录名、图片全部落盘、保留置顶并恢复阅读位置", { timeout: 180000, skip: browserPath ? false : "未找到可加载未打包扩展的 Chromium 系浏览器；可用 BROWSER_PATH 指定 Edge 或 Chrome for Testing" }, async (t) => {
+test("真实 Chromium 端到端：失败弹窗、本地设置页、评论间距、外链图片、权限最小化与完整导出", { timeout: 180000, skip: browserPath ? false : "未找到可加载未打包扩展的 Chromium 系浏览器；可用 BROWSER_PATH 指定 Edge 或 Chrome for Testing" }, async (t) => {
   const profileDir = path.join(TEST_TMP, `e2e-profile-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   fs.mkdirSync(profileDir, { recursive: true });
   if (SCREENSHOT_DIR) fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
@@ -396,20 +395,42 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     t.diagnostic(`extension id: ${extensionId}`);
     const manifestInfo = await serviceWorker.evaluate(() => {
       const manifest = chrome.runtime.getManifest();
-      return { version: manifest.version, action: manifest.action, scripts: manifest.content_scripts.flatMap((entry) => [...(entry.js || []), ...(entry.css || [])]) };
+      return {
+        version: manifest.version,
+        action: manifest.action,
+        permissions: manifest.permissions || [],
+        hostPermissions: manifest.host_permissions || [],
+        optionsUi: manifest.options_ui || null,
+        scripts: manifest.content_scripts.flatMap((entry) => [...(entry.js || []), ...(entry.css || [])]),
+      };
     });
-    assert.equal(manifestInfo.version, "3.0.1");
+    assert.equal(manifestInfo.version, "3.2.0");
+    assert.deepEqual(manifestInfo.permissions, ["storage"], "只保留必需的 storage 权限");
+    assert.deepEqual(manifestInfo.hostPermissions.slice().sort(), [
+      "https://xinsheng-image.huawei.com/*",
+      "https://xinsheng.huawei.com/*",
+    ].sort(), "不再申请全站 HTTPS 主机权限，只保留心声帖子与心声图片域名");
+    assert.deepEqual(manifestInfo.optionsUi, { page: "options.html", open_in_tab: true }, "新增本地设置页入口");
     assert.equal(manifestInfo.action.default_popup, undefined, "工具栏图标不再使用 popup，改为打开页内设置面板");
     assert.equal(manifestInfo.scripts.some((name) => /fflate|popup\./.test(name)), false, "安装运行文件不再包含已删除的压缩库和弹窗脚本");
+    assert.ok(manifestInfo.scripts.includes("image-hosts.js"), "清单包含共享的图片域名策略脚本");
+    assert.ok(manifestInfo.scripts.includes("page-sort-main.js"), "清单包含页面正序排序的 MAIN world 脚本");
+    assert.ok(manifestInfo.scripts.includes("page-sort-ui.js"), "清单包含页面正序排序的 UI 脚本");
+    assert.ok(manifestInfo.scripts.includes("page-sort.css"), "清单包含页面正序排序的样式");
     await serviceWorker.evaluate((settings) => new Promise((resolve, reject) => {
       chrome.storage.sync.set(settings, () => {
         if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
         else resolve();
       });
-    }), { filenamePattern: "$title", directoryNames: { ...DEFAULT_NAMES }, settingsSchemaVersion: 5 });
+    }), { filenamePattern: "$title", directoryNames: { ...DEFAULT_NAMES }, commentStyle: "ordered", pageCommentEnhance: false, settingsSchemaVersion: 6 });
     await serviceWorker.evaluate(() => new Promise((resolve) => chrome.storage.local.clear(resolve)));
 
     const page = context.pages()[0] || await context.newPage();
+    const commentRequestBodies = [];
+    page.on("request", (request) => {
+      if (request.method() !== "POST" || !request.url().includes("/comments/list")) return;
+      try { commentRequestBodies.push(JSON.parse(request.postData() || "{}")); } catch (_) {}
+    });
     page.on("dialog", async (dialog) => {
       dialogs.push({ type: dialog.type(), message: dialog.message() });
       await dialog.dismiss().catch(() => {});
@@ -482,61 +503,54 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     assert.deepEqual({ rightGap: scrolledLayout.rightGap, bottomGap: scrolledLayout.bottomGap }, { rightGap: layout.rightGap, bottomGap: layout.bottomGap });
     await page.evaluate(() => window.scrollTo(0, 0));
 
-    // 1) 未选择目录：不弹旧 alert；按钮变红显示 ✕，自动打开设置页并说明原因；不写任何目录。
+    // 1) 未选择目录：出现可关闭的失败弹窗，含社区反馈与“设置保存目录”按钮；不写任何目录。
     await exportButton.click();
-    await page.locator("#xs-post-exporter-settings:not([hidden])").waitFor({ state: "visible", timeout: 10000 });
     await waitUntil(async () => (await root.getAttribute("data-state")) === "error", { label: "未选目录时按钮错误状态" });
-    assert.equal(dialogs.length, 0, "失败不再使用浏览器 alert");
-    assert.match(await page.locator("#xs-post-exporter-settings [data-role=\"settings-message\"]").textContent(), /导出失败：尚未选择保存目录/);
-    assert.match(await page.locator("#xs-post-exporter-settings [data-role=\"directory-name\"]").textContent(), /尚未选择保存根目录/);
-    assert.equal(await page.locator("#xs-post-exporter-settings [data-role=\"choose-directory\"]").textContent(), "选择保存根目录");
-    assert.equal(await page.locator("#xs-post-exporter-settings [data-role=\"clear-directory\"]").count(), 0);
+    const failureModal = page.locator("#xs-post-exporter-failure");
+    await failureModal.waitFor({ state: "visible", timeout: 10000 });
+    assert.equal(dialogs.length, 0, "失败弹窗不是浏览器 alert");
+    assert.match(await failureModal.locator("[data-role=\"failure-message\"]").textContent(), /尚未选择保存目录/);
+    assert.equal(await failureModal.locator("[data-role=\"failure-feedback\"]").getAttribute("href"), FEEDBACK_URL);
+    assert.equal((await failureModal.locator("[data-role=\"failure-feedback\"]").textContent()).trim(), "去社区反馈");
+    assert.equal(await failureModal.locator("[data-role=\"failure-settings\"]").isVisible(), true);
+    assert.equal(await page.locator("#xs-post-exporter-settings").isVisible(), false, "失败时先弹窗，不自动打开目录设置");
+    if (SCREENSHOT_DIR) {
+      await failureModal.locator(".xs-failure-dialog").screenshot({ path: path.join(SCREENSHOT_DIR, "failure-dialog.png"), timeout: 15000, animations: "disabled" });
+    }
     assert.equal(await page.evaluate(async () => {
       const opfs = await navigator.storage.getDirectory();
       const names = [];
       for await (const [name] of opfs.entries()) names.push(name);
       return names.length;
     }), 0);
-    await page.locator("#xs-post-exporter-settings [data-role=\"close-settings\"]").first().click();
-    await page.locator("#xs-post-exporter-root[data-state=\"idle\"]").waitFor({ state: "attached", timeout: 6000 });
-    await page.locator("#xs-post-exporter-root [data-role=\"export\"]:not([disabled])").waitFor();
+    assert.equal(await page.locator("#xs-post-exporter-settings").count(), 0, "页内保存目录对话框已彻底删除");
+    const optionsFromFailurePromise = context.waitForEvent("page", { timeout: 7000 }).catch(() => null);
+    await failureModal.locator("[data-role=\"failure-settings\"]").click();
+    const optionsPage = await optionsFromFailurePromise;
+    assert.ok(optionsPage, "失败弹窗的“设置保存目录”应打开本地设置页");
+    optionsPage.on("pageerror", (error) => consoleMessages.push(`options pageerror: ${error.message}`));
+    optionsPage.on("dialog", async (dialog) => {
+      dialogs.push({ type: dialog.type(), message: dialog.message() });
+      await dialog.dismiss().catch(() => {});
+    });
+    await optionsPage.waitForLoadState("domcontentloaded");
+    await optionsPage.locator("#filename-pattern").waitFor({ state: "visible", timeout: 15000 });
+    assert.ok(optionsPage.url().endsWith("/options.html"), "按钮应打开扩展本地的 options.html");
+    await waitUntil(async () => (await optionsPage.locator("[data-role=\"directory-name\"]").textContent()).includes("尚未选择"), { label: "本地设置页显示尚未选择目录" });
+    assert.equal(await optionsPage.locator("[data-role=\"directory-button-label\"]").textContent(), "选择保存根目录");
+    assert.equal(await optionsPage.evaluate(() => typeof window.showDirectoryPicker), "function", "设置页应能直接调用浏览器目录选择器");
+    assert.equal(await page.locator("#xs-post-exporter-failure").isVisible(), false);
 
-    // 2) 选好 OPFS 根目录后，用与工具栏点击相同的消息打开完整设置页。
-    assert.equal(await installOpfsExportRoot(page, "ObsidianVault"), "ObsidianVault");
-    await openSettingsLikeToolbarClick(serviceWorker);
-    const modal = page.locator("#xs-post-exporter-settings");
-    await modal.waitFor({ state: "visible", timeout: 10000 });
-    await waitUntil(async () => (await modal.locator("[data-role=\"directory-name\"]").textContent()).includes("ObsidianVault"), { label: "设置页目录状态刷新" });
-    assert.match(await modal.locator("[data-role=\"directory-detail\"]").textContent(), /已获得写入权限/);
-    assert.equal(await modal.locator("[data-role=\"choose-directory\"]").textContent(), "更换保存根目录");
-    assert.match(await modal.locator(".xs-settings-title").textContent(), /心声 Markdown 导出助手/);
-    assert.match(await modal.locator(".xs-settings-version").textContent(), /^v3\.0\.1 ·/);
-    const modalText = await modal.textContent();
-    for (const keyword of ["功能介绍", "保存目录", "命名设置", "Markdown 文件名模板", "自定义目录名", "输出结构与图片规则", "使用方法", "抓取说明", "意见建议讨论请到", FEEDBACK_URL, "鸣谢", "fork 自原作者", "buggg-hfc/xinsheng-exporter"]) {
-      assert.ok(modalText.includes(keyword), `完整设置页应包含：${keyword}`);
-    }
-    assert.equal(await modal.locator("a[href=\"https://openxinsheng.com/t/topic/2300\"]").count(), 1);
-    assert.equal(await modal.locator(".xs-settings-feedback a").getAttribute("href"), FEEDBACK_URL);
-    assert.equal(await modal.locator(".xs-settings-feedback a").textContent(), FEEDBACK_URL);
-    assert.equal(await modal.locator(".xs-settings-credit a").getAttribute("href"), "https://github.com/buggg-hfc/xinsheng-exporter");
-    assert.equal(await modal.locator("#exportMode, #exportFormat, #exportVideo, #downloadAttachments, #videoMaxSizeMB, #themeColor, #appearance").count(), 0);
-    assert.equal(await modal.locator("[data-role=\"filename-pattern\"]").inputValue(), "$title");
-    assert.equal(await modal.locator("[data-dir-key=\"md\"]").inputValue(), "md");
-    assert.equal(await modal.locator("[data-dir-key=\"pic\"]").inputValue(), "pic");
-    assert.equal(await modal.locator("[data-dir-key=\"emoji\"]").inputValue(), "emoji");
-    assert.equal(await modal.locator("[data-role=\"filename-preview\"]").textContent(), "预览：md/帖子标题示例.md");
-    const tree = await modal.locator("[data-role=\"output-tree\"]").textContent();
-    for (const keyword of ["md/", "emoji/", "pic/", "001.jpg", "002.png", "时间戳_随机ID"]) assert.ok(tree.includes(keyword), `输出结构图应包含：${keyword}`);
-    const rulesText = await modal.locator(".xs-settings-rules").textContent();
-    assert.ok(rulesText.includes("不再有 Base64 内嵌图片"));
-    assert.ok(rulesText.includes("普通小图、大图、视频封面"));
-    assert.match(rulesText, /没有普通图片时不创建图片目录/);
-    assert.equal(await modal.locator("[data-role=\"close-settings\"]").count(), 1);
-    if (SCREENSHOT_DIR) {
-      await page.locator("#xs-post-exporter-settings .xs-settings-dialog").screenshot({ path: path.join(SCREENSHOT_DIR, "settings-overview.png"), timeout: 15000, animations: "disabled" });
-    }
-    await modal.locator("[data-role=\"close-settings\"]").click();
-    await modal.waitFor({ state: "hidden" });
+    // 2) 在扩展源保存目录句柄：真实 E2E 无法点系统目录选择器，改用同一 DirectoryStore 的真实 OPFS 根句柄；
+    // 后续目录状态查询、权限检查、Markdown/图片写入仍由真实扩展后台与 File System Access API 完成。
+    assert.equal(await installExtensionOpfsExportRoot(optionsPage, "ObsidianVault"), "ObsidianVault");
+    await optionsPage.reload({ waitUntil: "domcontentloaded" });
+    await optionsPage.locator("#filename-pattern").waitFor({ state: "visible", timeout: 15000 });
+    await waitUntil(async () => (await optionsPage.locator("[data-role=\"directory-name\"]").textContent()).includes("ObsidianVault"), { label: "本地设置页显示已保存根目录" });
+    assert.match(await optionsPage.locator("[data-role=\"directory-detail\"]").textContent(), /已获得写入权限/);
+    assert.equal(await optionsPage.locator("[data-role=\"directory-button-label\"]").textContent(), "更换保存根目录");
+    await page.bringToFront();
+    await page.locator("#xs-post-exporter-root[data-state=\"idle\"]").waitFor({ state: "attached", timeout: 6000 });
     await page.locator("#xs-post-exporter-root [data-role=\"export\"]:not([disabled])").waitFor();
 
     // 3) 第一次导出（默认 md/pic/emoji）：观察按钮环形进度、完成一整圈后 ✓，页面 API 阶段静止、结束后恢复阅读位置。
@@ -572,7 +586,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     let firstTree = null;
     await waitUntil(async () => {
       if (dialogs.length > dialogsBeforeExport) throw new Error(`导出出现意外对话框：${dialogs[dialogs.length - 1].message}`);
-      firstTree = await readOpfsTree(page, "ObsidianVault");
+      firstTree = await readOpfsTree(optionsPage, "ObsidianVault");
       const mdFiles = firstTree?.directories?.md?.files || {};
       const md = mdFiles["E2E 升级版帖子.md"];
       const picDirs = Object.values(firstTree?.directories?.pic?.directories || {});
@@ -653,6 +667,11 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     const firstMarkdown = firstTree.directories.md.files[firstMdName].text;
     assert.deepEqual(Object.keys(firstTree.directories.md.files), [firstMdName]);
     assert.ok(firstMarkdown.startsWith("# E2E 升级版帖子\n"));
+    assert.ok(firstMarkdown.includes("**作者：** 发帖人甲"), "文章帖使用 byliner 作为作者");
+    assert.ok(firstMarkdown.includes("- **副标题：** 端到端副标题"));
+    assert.ok(firstMarkdown.includes("- **摘要：** 端到端摘要"));
+    assert.equal(firstMarkdown.includes("文章帖："), false, "ARTICLE 字段的原始 JSON 配置不应写入 Markdown");
+    assert.equal(firstMarkdown.includes('"byliner"'), false);
     assert.match(firstMarkdown, /## 正文/);
     assert.ok(firstMarkdown.includes("**抓取与清洗沿用原插件**"));
     const picFolders = Object.keys(firstTree.directories.pic.directories);
@@ -686,6 +705,9 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     assert.equal(firstMarkdown.includes("![微笑]("), false);
     assert.equal(firstMarkdown.includes("data:video"), false);
     assert.equal(firstMarkdown.includes("xinsheng-image.huawei.com"), false);
+    assert.ok(firstMarkdown.includes("![外链图片](https://example.com/external-photo.png)"), "外链图片不下载，Markdown 直接保留原始链接");
+    assert.equal(firstMarkdown.includes("未能离线保存"), false, "外链图片不应被当作下载失败");
+    assert.equal(firstMarkdown.split('<div style="height:8px"></div>').length - 1, 4, "每条评论/回复各带一个 8px 间隔块");
     assert.equal(firstMarkdown.includes("压缩包"), false);
     assert.equal(firstMarkdown.includes(".html"), false);
     // 置顶标记来自页面补充，不能因为 API 优先而丢失；最终仍恢复原评论页与阅读位置。
@@ -714,54 +736,138 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     assert.equal(path.posix.normalize(path.posix.join("md", emojiSrc)), `emoji/${emojiName}`);
     t.diagnostic(`首次导出：md/${firstMdName}；图片目录 pic/${firstFolder} 保存 3 张（含小图与视频封面）；表情复用在 emoji/${emojiName}；API 评论置顶标记与页面独有置顶评论均保留`);
 
-    // 4) 在完整设置页中修改文件名模板与三个目录名；非法/重名不保存，合法值实时预览并持久化。
-    await openSettingsLikeToolbarClick(serviceWorker);
-    await modal.waitFor({ state: "visible", timeout: 10000 });
-    const patternInput = modal.locator("[data-role=\"filename-pattern\"]");
-    await waitUntil(async () => (await patternInput.inputValue()) === "$title", { label: "设置页载入文件名模板" });
-    await patternInput.fill("$author-$title");
-    await waitUntil(async () => (await modal.locator("[data-role=\"filename-preview\"]").textContent()) === "预览：md/张三-帖子标题示例.md", { label: "文件名模板预览" });
-    await waitUntil(async () => (await modal.locator("[data-role=\"settings-message\"]").textContent()) === "设置已保存", { label: "文件名模板保存提示" });
-    assert.equal((await storageGet(serviceWorker, "filenamePattern")).filenamePattern, "$author-$title");
-    // 点击变量按钮插入到光标处
-    await patternInput.fill("$title");
-    await patternInput.evaluate((input) => { input.focus(); input.setSelectionRange(0, 0); });
-    await modal.locator("[data-var=\"$uuid\"]").click();
-    assert.equal(await patternInput.inputValue(), "$uuid$title");
-    await waitUntil(async () => (await modal.locator("[data-role=\"settings-message\"]").textContent()) === "设置已保存", { label: "变量插入后保存" });
-    await patternInput.fill("$author-$title");
-    await waitUntil(async () => (await modal.locator("[data-role=\"settings-message\"]").textContent()) === "已保存" || (await modal.locator("[data-role=\"settings-message\"]").textContent()) === "设置已保存", { label: "模板再次保存" });
-    await waitUntil(async () => (await storageGet(serviceWorker, "filenamePattern")).filenamePattern === "$author-$title", { label: "模板写入 storage" });
+    // 4) 在本地设置页中修改文件名模板与三个目录名；非法/重名不保存，合法值实时预览并持久化。
+    await optionsPage.bringToFront();
+    optionsPage.on("pageerror", (error) => consoleMessages.push(`options pageerror: ${error.message}`));
+    await optionsPage.locator("#filename-pattern").waitFor({ state: "visible", timeout: 15000 });
+    assert.equal(await optionsPage.title(), "设置 · 心声 Markdown 导出助手 v3.2.0");
+    assert.equal(await optionsPage.locator("#version-label").textContent(), "v3.2.0");
+    assert.equal(await optionsPage.locator(".brand-mark img").getAttribute("src"), "icons/logo.svg", "设置页使用附件 logo");
+    assert.ok(await optionsPage.locator(".brand-mark img").evaluate((img) => img.complete && img.naturalWidth > 0), "附件 logo 应能正常加载");
+    assert.equal(await optionsPage.locator(".community-link").getAttribute("href"), FEEDBACK_URL);
+    assert.equal(await optionsPage.locator(".credit-link").count(), 0, "设置页不再显示鸣谢原作者入口");
+    assert.equal(await optionsPage.locator(".footer-fineprint").count(), 0, "设置页不再显示 fork/fineprint 来源说明");
+    const optionsText = await optionsPage.locator("body").textContent();
+    for (const keyword of ["保存目录", "文件名与目录", "回帖格式", "页面增强", "输出结构", "四步上手", "你的内容，留在本地", "讨论与反馈", "openxinsheng.com/t/topic/2300", "外链图片"]) {
+      assert.ok(optionsText.includes(keyword), `本地设置页应包含：${keyword}`);
+    }
+    for (const removed of ["鸣谢", "原作者", "buggg-hfc", "LeadroyaL", "fork", "自建统计", "不再内嵌 Base64", "不生成 HTML", "不下载、不保存", "不申请"]) {
+      assert.equal(optionsText.includes(removed), false, `本地设置页不应再包含：${removed}`);
+    }
+    const stepCommunity = optionsPage.locator(".steps-panel a.inline-link");
+    assert.equal(await stepCommunity.count(), 1);
+    assert.equal(await stepCommunity.getAttribute("href"), FEEDBACK_URL);
+    assert.equal(await stepCommunity.textContent(), "社区", "四步上手第 3 步的“社区”应为可点击链接");
+    const noteCommunity = optionsPage.locator(".format-panel .field-note a.inline-link");
+    assert.equal(await noteCommunity.count(), 1);
+    assert.equal(await noteCommunity.getAttribute("href"), FEEDBACK_URL);
+    assert.equal(await noteCommunity.textContent(), "社区", "回帖格式备注的“社区”应为可点击链接");
+    assert.ok((await optionsPage.locator(".format-panel .field-note").textContent()).includes("具体啥样试试就知道啦，有新的排版建议请移步"));
+    await waitUntil(async () => (await optionsPage.locator("[data-role=\"directory-name\"]").textContent()).includes("ObsidianVault"), { label: "本地设置页显示已设置的目录名" });
+    const optionsPattern = optionsPage.locator("[data-role=\"filename-pattern\"]");
+    await waitUntil(async () => (await optionsPattern.inputValue()) === "$title", { label: "本地设置页载入文件名模板" });
+    assert.equal(await optionsPage.locator("[data-role=\"filename-preview\"]").textContent(), "md/帖子标题示例.md");
+    await optionsPage.setViewportSize({ width: 1440, height: 1000 });
+    if (SCREENSHOT_DIR) {
+      await optionsPage.screenshot({ path: path.join(SCREENSHOT_DIR, "options-overview.png"), fullPage: true, timeout: 30000, animations: "disabled" });
+    }
+    const footerLayout = await optionsPage.evaluate(() => {
+      const rect = (selector) => {
+        const box = document.querySelector(selector)?.getBoundingClientRect();
+        return box ? { left: box.left, width: box.width } : null;
+      };
+      return { workspace: rect(".workspace"), footer: rect(".footer-card") };
+    });
+    assert.ok(footerLayout.workspace && footerLayout.footer);
+    assert.ok(Math.abs(footerLayout.workspace.left - footerLayout.footer.left) <= 1, "页脚卡片左边缘应与主体内容对齐");
+    assert.ok(Math.abs(footerLayout.workspace.width - footerLayout.footer.width) <= 1, "页脚卡片宽度应与主体内容对齐");
+    const formatCards = optionsPage.locator(".format-card");
+    assert.equal(await formatCards.count(), 5, "设置页应提供 5 种回帖格式");
+    const formatRows = await formatCards.evaluateAll((cards) => cards.map((card) => Math.round(card.getBoundingClientRect().top)));
+    assert.equal(new Set(formatRows).size, 2, "回帖格式应排列为两排");
+    assert.equal(formatRows.slice(0, 3).every((top) => top === formatRows[0]), true, "回帖格式第一排为前三个选项");
+    assert.equal(formatRows.slice(3).every((top) => top === formatRows[3]), true, "回帖格式第二排为后两个选项");
+    assert.deepEqual(await optionsPage.locator('input[name="comment-style"]').evaluateAll((inputs) => inputs.map((input) => input.value)), ["indent", "flat", "quote", "callout", "ordered"]);
+    assert.equal(await optionsPage.locator('input[name="comment-style"][value="ordered"]').isChecked(), true, "默认使用 05 编号楼层");
+    assert.equal(await optionsPage.locator('input[name="comment-style"][value="flat"]').isChecked(), false);
+    assert.deepEqual(await formatCards.locator("strong").evaluateAll((nodes) => nodes.map((node) => node.textContent.trim())), ["01极简缩进", "02扁平回复标签", "03引用块缩进", "04Callout 回复组", "05编号楼层"]);
+    assert.equal(await optionsPage.locator(".format-example").count(), 0, "回帖格式不再显示示例链接");
+    assert.equal(await formatCards.locator("small").count(), 0, "回帖格式只保留编号与名称");
+    assert.equal((await optionsPage.locator(".format-panel").textContent()).includes("查看示例"), false);
+    assert.equal(await optionsPage.locator("#page-comment-enhance").isChecked(), false, "页面增强默认关闭");
 
-    const dirInputs = { md: modal.locator("[data-dir-key=\"md\"]"), pic: modal.locator("[data-dir-key=\"pic\"]"), emoji: modal.locator("[data-dir-key=\"emoji\"]") };
+    // 切换回帖格式，保存后恢复默认。
+    await optionsPage.locator('input[name="comment-style"][value="flat"]').check({ force: true });
+    await waitUntil(async () => (await storageGet(serviceWorker, "commentStyle")).commentStyle === "flat", { label: "回帖格式选择写入 storage" });
+    await optionsPage.locator('input[name="comment-style"][value="ordered"]').check({ force: true });
+    await waitUntil(async () => (await storageGet(serviceWorker, "commentStyle")).commentStyle === "ordered", { label: "回帖格式恢复默认" });
+
+    // 页面增强开关：开启后心声页面出现“正序”并重写页面评论请求的 sortBy；关闭后移除并恢复原生标签。
+    await optionsPage.locator("#page-comment-enhance").check({ force: true });
+    await waitUntil(async () => (await storageGet(serviceWorker, "pageCommentEnhance")).pageCommentEnhance === true, { label: "页面增强开关写入 storage" });
+    await page.locator(".comment-sort .xinsheng-sort-ascending").waitFor({ state: "attached", timeout: 7000 });
+    assert.equal(await page.locator(".comment-sort .xinsheng-sort-ascending").textContent(), "正序");
+    assert.equal(await page.locator(".comment-sort .sort-class").evaluateAll((buttons) => buttons.some((button) => button.textContent.trim() === "倒序")), true, "原生“默认”应显示为“倒序”");
+    commentRequestBodies.length = 0;
+    await page.evaluate(async () => {
+      const response = await fetch("/xsapi/user/v1/posts/e2e-test/comments/list", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ uuid: "e2e-test", sortBy: 3, pageParam: { curPage: 1, pageSize: 50 }, maskIds: [] }),
+      });
+      await response.text();
+    });
+    await waitUntil(() => commentRequestBodies.some((body) => body?.uuid === "e2e-test" && body.sortBy === 0), { timeout: 7000, label: "页面正序开关把 sortBy 改写为 0" });
+    await optionsPage.locator("#page-comment-enhance").uncheck({ force: true });
+    await waitUntil(async () => (await storageGet(serviceWorker, "pageCommentEnhance")).pageCommentEnhance === false, { label: "页面增强开关关闭写入 storage" });
+    await waitUntil(async () => (await page.locator(".comment-sort .xinsheng-sort-ascending").count()) === 0, { timeout: 7000, label: "关闭后移除正序按钮" });
+    assert.equal(await page.locator(".comment-sort .sort-class").evaluateAll((buttons) => buttons.some((button) => button.textContent.trim() === "默认")), true, "关闭后恢复原生标签");
+
+    await optionsPattern.fill("$author-$title");
+    await waitUntil(async () => (await optionsPage.locator("[data-role=\"filename-preview\"]").textContent()) === "md/张三-帖子标题示例.md", { label: "本地设置页文件名模板预览" });
+    await waitUntil(async () => (await storageGet(serviceWorker, "filenamePattern")).filenamePattern === "$author-$title", { label: "本地设置页写入文件名模板" });
+    await waitUntil(async () => (await optionsPage.locator("#save-state").getAttribute("data-state")) === "saved", { label: "本地设置页自动保存状态" });
+    // 点击变量按钮插入到光标处
+    await optionsPattern.fill("$title");
+    await optionsPattern.evaluate((input) => { input.focus(); input.setSelectionRange(0, 0); });
+    await optionsPage.locator("[data-var=\"$uuid\"]").click();
+    assert.equal(await optionsPattern.inputValue(), "$uuid$title");
+    await waitUntil(async () => (await storageGet(serviceWorker, "filenamePattern")).filenamePattern === "$uuid$title", { label: "变量插入后保存" });
+    await optionsPattern.fill("$author-$title");
+    await waitUntil(async () => (await storageGet(serviceWorker, "filenamePattern")).filenamePattern === "$author-$title", { label: "模板再次保存" });
+
+    const dirInputs = {
+      md: optionsPage.locator("[data-dir-key=\"md\"]"),
+      pic: optionsPage.locator("[data-dir-key=\"pic\"]"),
+      emoji: optionsPage.locator("[data-dir-key=\"emoji\"]"),
+    };
     await dirInputs.md.fill("笔记");
     await dirInputs.emoji.fill("表情");
     await dirInputs.pic.fill("图库");
     const customNames = { md: "笔记", pic: "图库", emoji: "表情" };
     const sameDirectoryNames = (actual, expected) => Boolean(actual) && ["md", "pic", "emoji"].every((key) => actual[key] === expected[key]);
-    await waitUntil(async () => sameDirectoryNames((await storageGet(serviceWorker, "directoryNames")).directoryNames, customNames), { label: "自定义目录名写入 storage" });
-    await waitUntil(async () => (await modal.locator("[data-role=\"filename-preview\"]").textContent()) === "预览：笔记/张三-帖子标题示例.md", { label: "自定义目录名实时预览" });
-    const customTree = await modal.locator("[data-role=\"output-tree\"]").textContent();
+    await waitUntil(async () => sameDirectoryNames((await storageGet(serviceWorker, "directoryNames")).directoryNames, customNames), { label: "本地设置页写入自定义目录名" });
+    await waitUntil(async () => (await optionsPage.locator("[data-role=\"filename-preview\"]").textContent()) === "笔记/张三-帖子标题示例.md", { label: "本地设置页自定义目录名预览" });
+    const customTree = await optionsPage.locator("[data-role=\"output-tree\"]").textContent();
     for (const keyword of ["笔记/", "图库/", "表情/"]) assert.ok(customTree.includes(keyword), `输出结构图应随目录名更新：${keyword}`);
     assert.equal(customTree.includes("md/"), false);
     // 重名必须报错且不覆盖已保存设置。
     await dirInputs.pic.fill("笔记");
-    await modal.locator("[data-role=\"directory-names-error\"]").waitFor({ state: "visible" });
-    assert.match(await modal.locator("[data-role=\"directory-names-error\"]").textContent(), /不能相同/);
-    await page.waitForTimeout(420);
+    await optionsPage.locator("[data-role=\"directory-names-error\"]").waitFor({ state: "visible" });
+    assert.match(await optionsPage.locator("[data-role=\"directory-names-error\"]").textContent(), /不能相同/);
+    await optionsPage.waitForTimeout(420);
     assert.deepEqual((await storageGet(serviceWorker, "directoryNames")).directoryNames, customNames, "非法目录名不应被保存");
     assert.equal((await storageGet(serviceWorker, "filenamePattern")).filenamePattern, "$author-$title");
     await dirInputs.pic.fill("图库");
-    await modal.locator("[data-role=\"directory-names-error\"]").waitFor({ state: "hidden" });
+    await optionsPage.locator("[data-role=\"directory-names-error\"]").waitFor({ state: "hidden" });
     await waitUntil(async () => sameDirectoryNames((await storageGet(serviceWorker, "directoryNames")).directoryNames, customNames), { label: "修正后的目录名保存" });
+    await waitUntil(async () => (await optionsPage.locator("#save-state").getAttribute("data-state")) === "saved", { label: "修正后的目录名保存状态" });
     if (SCREENSHOT_DIR) {
-      await page.setViewportSize({ width: 1440, height: 1000 });
-      await page.locator("#xs-post-exporter-settings .xs-settings-dialog").screenshot({ path: path.join(SCREENSHOT_DIR, "settings-custom-names.png"), timeout: 15000, animations: "disabled" });
-      await page.setViewportSize({ width: 1280, height: 900 });
+      await optionsPage.screenshot({ path: path.join(SCREENSHOT_DIR, "options-custom-names.png"), fullPage: true, timeout: 30000, animations: "disabled" });
     }
-    await modal.locator("[data-role=\"close-settings\"]").click();
-    await modal.waitFor({ state: "hidden" });
+    await page.bringToFront();
     await page.locator("#xs-post-exporter-root [data-role=\"export\"]:not([disabled])").waitFor();
+
 
     // 5) 再次导出：写入自定义目录；文件名模板生效；旧目录与旧文件不受影响。
     await page.locator("#xs-post-exporter-root[data-state=\"idle\"]").waitFor({ state: "attached", timeout: 5000 });
@@ -771,7 +877,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     const secondMdName = "发帖人甲-E2E 升级版帖子.md";
     await waitUntil(async () => {
       if (dialogs.length > dialogsBeforeSecond) throw new Error(`第二次导出出现意外对话框：${dialogs[dialogs.length - 1].message}`);
-      secondTree = await readOpfsTree(page, "ObsidianVault");
+      secondTree = await readOpfsTree(optionsPage, "ObsidianVault");
       const customMd = secondTree?.directories?.["笔记"]?.files?.[secondMdName];
       const customPics = secondTree?.directories?.["图库"]?.directories || {};
       const folders = Object.keys(customPics);
@@ -810,6 +916,8 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     assert.equal(secondMarkdown.includes("../emoji/"), false, "自定义表情目录后不再引用默认 emoji");
     assert.equal(secondMarkdown.includes("data:image/"), false);
     assert.equal(secondMarkdown.includes("base64,"), false);
+    assert.ok(secondMarkdown.includes("![外链图片](https://example.com/external-photo.png)"), "自定义目录名后外链图片也继续直接引用");
+    assert.equal(secondMarkdown.split('<div style="height:8px"></div>').length - 1, 4);
     assert.match(secondMarkdown, /^1\. 置顶 · 评论者乙 · 2楼 · /m);
     for (const relative of Array.from(secondMarkdown.matchAll(/!\[[^\]]*\]\((\.\.\/图库\/[^)]+)\)/g), (match) => match[1])) {
       const resolved = path.posix.normalize(path.posix.join("笔记", relative));
@@ -829,7 +937,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     await textPage.goto(`https://xinsheng.huawei.com:${server.port}/next/detail/e2e-no-media`, { waitUntil: "domcontentloaded" });
     await textPage.locator("#xs-post-exporter-root [data-role=\"export\"]").waitFor({ state: "visible", timeout: 20000 });
     assert.equal(await textPage.locator("#xs-post-exporter-root button").count(), 1);
-    assert.equal(await installOpfsExportRoot(textPage, "TextVault"), "TextVault");
+    assert.equal(await installExtensionOpfsExportRoot(optionsPage, "TextVault"), "TextVault");
     const dialogsBeforeText = dialogs.length;
     await textPage.locator("#xs-post-exporter-root [data-role=\"export\"]").click();
     let textTree = null;
@@ -837,7 +945,7 @@ test("真实 Chromium 端到端：单一下载按钮、环形动画、工具栏�
     const textMdName = "发帖人丙-E2E 纯文字帖子.md";
     await waitUntil(async () => {
       if (dialogs.length > dialogsBeforeText) throw new Error(`纯文字帖子导出出现意外对话框：${dialogs[dialogs.length - 1].message}`);
-      textTree = await readOpfsTree(textPage, "TextVault");
+      textTree = await readOpfsTree(optionsPage, "TextVault");
       const textMd = textTree?.directories?.["笔记"]?.files?.[textMdName];
       return textTree && textMd?.text?.endsWith("\n") ? textTree : null;
     }, { timeout: 30000, interval: 120, label: "纯文字帖子的 Markdown" });

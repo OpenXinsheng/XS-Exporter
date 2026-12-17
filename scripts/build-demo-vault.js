@@ -68,7 +68,7 @@ const data = {
     contentHtml: `
       <p>这个文件由升级版导出核心生成，用来检查 Markdown 和图片在 <strong>Obsidian</strong> 中的显示效果。</p>
       <h2>正文小标题</h2>
-      <p>下面是一张 <strong>普通小图</strong>：v3 起不再内嵌 Base64，它和其他图片一样保存到 <code>pic/${FOLDER}/</code>，Markdown 用相对路径引用。</p>
+      <p>下面是一张 <strong>普通小图</strong>：它和其他图片一样保存到 <code>pic/${FOLDER}/</code>，Markdown 用相对路径引用。</p>
       <p><img src="${small}" alt="落盘的小图"></p>
       <blockquote><p>引用块：路径写对后，Obsidian 的阅读视图应直接显示下面的大图。</p></blockquote>
       <p>下面是一张 <strong>大图</strong>，同样保存在 <code>pic/${FOLDER}/</code>，Markdown 用相对路径 <code>../pic/…</code> 引用：</p>
@@ -79,7 +79,7 @@ const data = {
       <div class="xs-exported-video">
         <div class="xs-video-title">演示视频（仅保留封面）</div>
         <div class="xs-video-poster"><img src="${cover}" alt="视频封面"></div>
-        <div class="xs-video-intro">视频正文不下载；封面同样保存到独立的图片目录中。</div>
+        <div class="xs-video-intro">视频封面同样保存到独立的图片目录中，正文信息保留为文字。</div>
       </div>
     `,
     attachments: [{ id: "demo", filename: "示例附件.pdf" }],

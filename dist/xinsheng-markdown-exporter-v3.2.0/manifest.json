@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "心声 Markdown 导出助手",
-  "version": "3.0.1",
-  "description": "心声帖子 Markdown 导出助手：只导出 Markdown 与图片，表情跨帖复用、其余图片全部落盘，目录名与文件名可自定义，右下角单一固定下载按钮。",
+  "version": "3.2.0",
+  "description": "将心声帖子、评论和图片保存为本地 Markdown，支持 Obsidian、5 种回帖格式、自定义文件名与目录名。",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -14,7 +14,7 @@
   ],
   "host_permissions": [
     "https://xinsheng.huawei.com/*",
-    "https://*/*"
+    "https://xinsheng-image.huawei.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -25,7 +25,30 @@
         "https://xinsheng.huawei.com/next/detail/*"
       ],
       "js": [
+        "page-sort-main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://xinsheng.huawei.com/next/detail/*"
+      ],
+      "js": [
+        "page-sort-ui.js"
+      ],
+      "css": [
+        "page-sort.css"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://xinsheng.huawei.com/next/detail/*"
+      ],
+      "js": [
         "exporter-core.js",
+        "image-hosts.js",
         "vendor/turndown.js",
         "vendor/turndown-plugin-gfm.js",
         "content.js"
@@ -45,5 +68,9 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
   }
 }

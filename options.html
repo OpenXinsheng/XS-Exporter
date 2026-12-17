@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>设置 · 心声 Markdown 导出助手</title>
+  <link rel="icon" type="image/png" href="icons/icon32.png">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <a class="brand" href="#main" aria-label="心声 Markdown 导出助手">
+        <span class="brand-mark"><img src="icons/logo.svg" alt="" width="46" height="46"></span>
+        <span class="brand-text">
+          <strong>心声 Markdown 导出助手</strong>
+          <small>把好内容，留在自己的知识库里。</small>
+        </span>
+      </a>
+      <div class="topbar-meta">
+        <span class="save-state" id="save-state" data-state="idle">
+          <span class="save-dot" aria-hidden="true"></span>
+          <span data-role="save-text">设置已载入</span>
+        </span>
+        <span class="version-pill" id="version-label">v3.2.0</span>
+      </div>
+    </header>
+
+    <main id="main" class="page-main">
+      <section class="hero-card" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow"><span></span>导出 Markdown 与图片</p>
+          <h1 id="hero-title">让每一篇好内容，<br class="wide-only">都能慢慢读、长久留。</h1>
+          <p class="hero-lead">把心声帖子连同正文、评论、图片与结构，保存成可以直接用 Obsidian 阅读的 Markdown，并写入你选择的本地目录，留在自己的设备上。</p>
+          <div class="hero-tags" aria-label="功能特点">
+            <span>本地写入</span>
+            <span>表情跨帖复用</span>
+            <span>评论编号楼层</span>
+            <span>外链图片直引</span>
+          </div>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <span class="hero-orbit hero-orbit-one"></span>
+          <span class="hero-orbit hero-orbit-two"></span>
+          <img src="icons/icon300.png" alt="" width="172" height="172">
+        </div>
+      </section>
+
+      <div class="workspace">
+        <div class="primary-stack">
+          <section class="panel directory-panel" aria-labelledby="directory-title">
+            <header class="panel-head">
+              <span class="step">01</span>
+              <div>
+                <h2 id="directory-title">保存目录</h2>
+                <p>所有帖子共用同一个本地根目录；目录授权保存在扩展自己的本地存储中。</p>
+              </div>
+            </header>
+            <div class="directory-row">
+              <div class="directory-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.6a1.9 1.9 0 0 1 1.9-1.9h4l2 2h7.2a1.9 1.9 0 0 1 1.9 1.9v8a1.9 1.9 0 0 1-1.9 1.9H5.4a1.9 1.9 0 0 1-1.9-1.9z"></path></svg>
+              </div>
+              <div class="directory-copy">
+                <span class="field-kicker">保存根目录</span>
+                <div class="directory-name" data-role="directory-name">正在读取…</div>
+                <div class="directory-detail" data-role="directory-detail"></div>
+              </div>
+              <button type="button" class="btn btn-primary" id="open-directory">
+                <span data-role="directory-button-label">选择保存根目录</span>
+                <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"></path></svg>
+              </button>
+            </div>
+            <div class="directory-message" data-role="directory-message" role="status" aria-live="polite"></div>
+            <p class="field-note">点击“选择保存根目录”后，用浏览器目录选择器指定一个本地目录并允许写入。推荐直接选择 Obsidian 库根目录。目录句柄保存在扩展自己的 IndexedDB 中，只在本机可见；导出文件写入你选择的这个根目录。升级到新版本后需要在这里重新选择一次原有目录，已有文件保持原样。</p>
+          </section>
+
+          <section class="panel naming-panel" aria-labelledby="naming-title">
+            <header class="panel-head">
+              <span class="step">02</span>
+              <div>
+                <h2 id="naming-title">文件名与目录</h2>
+                <p>设置会自动保存在浏览器中，之后新建的导出会立即生效。</p>
+              </div>
+            </header>
+
+            <div class="form-group">
+              <label class="field-label" for="filename-pattern">Markdown 文件名模板</label>
+              <input type="text" id="filename-pattern" class="text-input" data-role="filename-pattern" spellcheck="false" autocomplete="off" placeholder="$title" aria-describedby="filename-help">
+              <div class="chips" role="group" aria-label="插入文件名变量">
+                <button type="button" class="chip" data-var="$title">$title</button>
+                <button type="button" class="chip" data-var="$uuid">$uuid</button>
+                <button type="button" class="chip" data-var="$date">$date</button>
+                <button type="button" class="chip" data-var="$time">$time</button>
+                <button type="button" class="chip" data-var="$author">$author</button>
+              </div>
+              <div class="filename-preview" aria-live="polite">
+                <span class="preview-label">预览</span>
+                <code data-role="filename-preview"></code>
+              </div>
+              <p class="field-note" id="filename-help">点击变量可插入到光标位置，文件名无需填写 <code>.md</code>；重名时自动使用“标题 (2).md”等新文件，旧文件保持原样。</p>
+            </div>
+
+            <div class="form-group directory-names-group">
+              <div class="label-row">
+                <span class="field-label">自定义目录名</span>
+                <button type="button" class="text-btn" data-role="reset-directory-names">恢复默认目录名</button>
+              </div>
+              <div class="dir-grid">
+                <label class="dir-field">
+                  <span>Markdown 目录</span>
+                  <input type="text" class="text-input" data-dir-key="md" spellcheck="false" autocomplete="off" placeholder="md">
+                </label>
+                <label class="dir-field">
+                  <span>表情目录</span>
+                  <input type="text" class="text-input" data-dir-key="emoji" spellcheck="false" autocomplete="off" placeholder="emoji">
+                </label>
+                <label class="dir-field">
+                  <span>图片目录</span>
+                  <input type="text" class="text-input" data-dir-key="pic" spellcheck="false" autocomplete="off" placeholder="pic">
+                </label>
+              </div>
+              <div class="form-error" data-role="directory-names-error" role="alert" hidden></div>
+              <p class="field-note">默认是 <code>md</code>、<code>pic</code>、<code>emoji</code>。这里设置根目录下的文件夹名：图片按 <code>001.jpg</code> 递增，表情按内容指纹命名；改名用于之后的导出，已有文件保持原位置。</p>
+            </div>
+          </section>
+
+          <section class="panel format-panel" aria-labelledby="format-title">
+            <header class="panel-head">
+              <span class="step">03</span>
+              <div>
+                <h2 id="format-title">回帖格式</h2>
+                <p>选择导出 Markdown 时评论与楼中楼的呈现方式，选择会自动保存。</p>
+              </div>
+            </header>
+            <div class="format-grid" data-role="format-options" role="radiogroup" aria-labelledby="format-title"></div>
+            <p class="field-note">具体啥样试试就知道啦，有新的排版建议请移步<a class="inline-link" href="https://openxinsheng.com/t/topic/2300" target="_blank" rel="noopener noreferrer">社区</a>。</p>
+          </section>
+
+          <section class="panel enhance-panel" aria-labelledby="enhance-title">
+            <header class="panel-head">
+              <span class="step">04</span>
+              <div>
+                <h2 id="enhance-title">页面增强</h2>
+                <p>为心声帖子详情页增加评论正序按钮与楼层号；可按需开启，导出继续使用上方选择的回帖格式。</p>
+              </div>
+            </header>
+            <label class="toggle-row" for="page-comment-enhance">
+              <input type="checkbox" id="page-comment-enhance" data-role="page-comment-enhance">
+              <span class="toggle-track" aria-hidden="true"></span>
+              <span class="toggle-copy">
+                <strong>启用评论区正序排序（并补全楼层号）</strong>
+                <small>开启后，在心声详情页评论区显示“正序”按钮，把原生“默认”标为“倒序”，按正序请求评论，并从接口数据补全评论楼层号。默认关闭。</small>
+              </span>
+            </label>
+            <p class="field-note">开启或关闭后请刷新当前心声帖子详情页；导出继续使用上方选择的回帖格式。</p>
+          </section>
+
+          <section class="panel output-panel" aria-labelledby="output-title">
+            <header class="panel-head">
+              <span class="step">05</span>
+              <div>
+                <h2 id="output-title">输出结构</h2>
+                <p>生成 Markdown 与图片，目录按实际内容创建。</p>
+              </div>
+            </header>
+            <pre class="output-tree" data-role="output-tree" aria-label="输出目录结构"></pre>
+            <ul class="rules-list">
+              <li><b>表情</b>：不论大小统一存入表情目录，按内容指纹命名；同一表情在不同帖子、不同楼层出现时复用同一份文件，Markdown 中以内联等宽图片引用。</li>
+              <li><b>心声图片</b>：心声帖子中的普通图片、视频封面会保存到图片目录下的帖子独立子目录，Markdown 使用相对路径引用；同一帖子内完全相同的图片只保存一份。</li>
+              <li><b>外链图片</b>：外链图片在 Markdown 中保留原始链接，随文档直接查看。</li>
+              <li><b>其他内容</b>：视频保留封面，附件列出名称；同名 Markdown 会自动编号成新文件，保留旧文件。</li>
+            </ul>
+          </section>
+        </div>
+
+        <aside class="side-stack" aria-label="使用帮助与隐私说明">
+          <section class="side-panel steps-panel" aria-labelledby="steps-title">
+            <h2 id="steps-title">四步上手</h2>
+            <ol class="steps">
+              <li><span class="step-number">1</span><div><b>打开心声帖子详情页</b><p>地址形如 <code>xinsheng.huawei.com/next/detail/…</code>，保持登录状态。</p></div></li>
+              <li><span class="step-number">2</span><div><b>打开设置页并选择保存目录</b><p>点击浏览器工具栏的扩展图标打开本设置页，点击“选择保存根目录”授权一个本地目录（升级后重新选择一次原目录）。推荐直接选择 Obsidian 库根目录。</p></div></li>
+              <li><span class="step-number">3</span><div><b>点击右下角下载按钮</b><p>导出时按钮外圈显示进度；失败时会弹出可关闭的提示，也可以直接去<a class="inline-link" href="https://openxinsheng.com/t/topic/2300" target="_blank" rel="noopener noreferrer">社区</a>反馈。</p></div></li>
+              <li><span class="step-number">4</span><div><b>用 Obsidian 打开根目录</b><p>把保存根目录整体作为 Obsidian 库打开，保留 Markdown、图片与表情目录的相对位置。</p></div></li>
+            </ol>
+          </section>
+
+          <section class="side-panel privacy-panel" aria-labelledby="privacy-title">
+            <div class="privacy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2 19 6v5.2c0 4.2-2.6 7.2-7 9.5-4.4-2.3-7-5.3-7-9.5V6z"></path><path d="m8.8 12 2.2 2.2 4.2-4.5"></path></svg>
+            </div>
+            <h2 id="privacy-title">你的内容，留在本地</h2>
+            <p>导出内容直接写入你选择的本地根目录；文件名、目录名和回帖格式等设置保存在浏览器扩展存储中。使用情况可通过 Edge 加载项商店自带分析查看。</p>
+            <ul class="privacy-points">
+              <li>使用 <code>storage</code> 保存设置</li>
+              <li>访问心声帖子与心声图片域名</li>
+              <li>外链图片以原始链接写入 Markdown</li>
+            </ul>
+          </section>
+        </aside>
+      </div>
+    </main>
+
+    <footer class="page-footer">
+      <div class="footer-inner">
+        <a class="footer-card community-link" href="https://openxinsheng.com/t/topic/2300" target="_blank" rel="noopener noreferrer">
+          <span class="footer-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H8l-4 2 1.1-4.2A7.5 7.5 0 1 1 20 11.5z"></path><path d="M8.5 10.8h7M8.5 14h4.5"></path></svg>
+          </span>
+          <span><b>讨论与反馈</b><small>openxinsheng.com/t/topic/2300</small></span>
+          <svg class="footer-arrow" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h9M10 6l4 4-4 4"></path></svg>
+        </a>
+      </div>
+    </footer>
+  </div>
+
+  <div class="toast" data-role="toast" role="status" aria-live="polite" hidden></div>
+  <script src="directory-store.js"></script>
+  <script src="exporter-core.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

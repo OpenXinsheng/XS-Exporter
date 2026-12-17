@@ -1,8 +1,19 @@
 "use strict";
 
-// 心声 Markdown 导出助手 v3 后台脚本：
-// 1. 接收工具栏扩展图标的点击，让当前帖子页打开完整设置面板；
-// 2. 代替内容脚本获取跨域图片字节并返回 Data URL（内容脚本随后写入固定目录，不再内嵌进 Markdown）。
+importScripts("image-hosts.js");
+importScripts("directory-store.js");
+importScripts("exporter-core.js");
+
+// 心声 Markdown 导出助手后台脚本：
+// 1. 工具栏图标始终打开本地设置页；
+// 2. 保存目录句柄留在扩展源 IndexedDB，由后台准备目标并写入导出文件；
+// 3. 代替内容脚本获取心声内部图片字节并返回 Data URL。
+
+const MarkdownExport = globalThis.XinshengMarkdownExport;
+const DirectoryStore = globalThis.XinshengDirectoryStore;
+const pendingExports = new Map();
+let nextExportId = 0;
+const EXPORT_TARGET_TTL_MS = 5 * 60 * 1000;
 
 function inferImageMime(url, headerMime, bytes) {
   const header = String(headerMime || "").split(";")[0].trim().toLowerCase();
@@ -42,8 +53,77 @@ function arrayBufferToBase64(buffer) {
   return btoa(chunks.join(""));
 }
 
+function base64ToBytes(value) {
+  if (typeof value !== "string") throw new TypeError("图片内容必须是 base64 字符串");
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function decodeFileMap(value) {
+  const decoded = {};
+  if (!value || typeof value !== "object") return decoded;
+  for (const [name, base64] of Object.entries(value)) decoded[name] = base64ToBytes(base64);
+  return decoded;
+}
+
+function prunePendingExports() {
+  const now = Date.now();
+  for (const [exportId, entry] of pendingExports) {
+    if (entry.expiresAt <= now) pendingExports.delete(exportId);
+  }
+}
+
+async function readDirectoryForWrite() {
+  const handle = await DirectoryStore.readDirectoryHandle();
+  if (!handle) {
+    throw Object.assign(new Error("尚未选择保存目录。请打开扩展设置页选择保存根目录。"), { code: "DIRECTORY_NOT_SELECTED" });
+  }
+  let permission = "prompt";
+  try { permission = await handle.queryPermission({ mode: "readwrite" }); } catch (_) {}
+  if (permission !== "granted") {
+    throw Object.assign(new Error("保存目录需要重新授权。请打开扩展设置页，在“保存目录”中重新授权。"), { code: "DIRECTORY_PERMISSION_REQUIRED" });
+  }
+  return handle;
+}
+
+async function prepareExportTarget(message) {
+  prunePendingExports();
+  if (!MarkdownExport) throw new Error("Markdown 导出组件未加载");
+  const handle = await readDirectoryForWrite();
+  const target = await MarkdownExport.prepareMarkdownExportTarget(handle, {
+    baseName: message?.baseName,
+    directoryNames: message?.directoryNames,
+  });
+  const exportId = `xs-export-${Date.now()}-${++nextExportId}`;
+  pendingExports.set(exportId, { target, expiresAt: Date.now() + EXPORT_TARGET_TTL_MS });
+  return {
+    exportId,
+    mdFilename: target.mdFilename,
+    postFolderName: target.postFolderName,
+    directoryNames: target.directoryNames,
+  };
+}
+
+async function writeExportFiles(message) {
+  const exportId = String(message?.exportId || "");
+  const entry = pendingExports.get(exportId);
+  if (!entry) throw new Error("导出会话已失效，请重新点击下载按钮");
+  pendingExports.delete(exportId);
+  if (!entry.target?.mdDirectory) throw new Error("导出目标尚未准备好");
+  return MarkdownExport.writeMarkdownExport(entry.target, {
+    markdown: message?.markdown,
+    mediaFiles: decodeFileMap(message?.mediaFiles),
+    emojiFiles: decodeFileMap(message?.emojiFiles),
+  });
+}
+
 async function fetchImageAsDataUrl({ url, pageUrl }) {
   if (!url || !/^https:\/\//i.test(url)) throw new Error("仅支持 HTTPS 图片链接");
+  if (!globalThis.XinshengImageHosts?.isInternalImageUrl?.(url)) {
+    throw Object.assign(new Error("外链图片不下载，保留原始链接"), { code: "EXTERNAL_IMAGE" });
+  }
   const attempts = [
     { credentials: "include", cache: "force-cache" },
     { credentials: "include", cache: "reload" },
@@ -78,10 +158,34 @@ async function fetchImageAsDataUrl({ url, pageUrl }) {
 }
 
 function errorResponse(error) {
-  return { ok: false, error: error?.message || String(error), code: error?.code || "" };
+  const response = { ok: false, error: error?.message || String(error), code: error?.code || "" };
+  if (Array.isArray(error?.cleanupErrors) && error.cleanupErrors.length) {
+    response.cleanupErrors = error.cleanupErrors.map((item) => item?.message || String(item));
+  }
+  return response;
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === "XS_OPEN_OPTIONS") {
+    Promise.resolve(chrome.runtime.openOptionsPage())
+      .then(() => sendResponse({ ok: true }))
+      .catch((error) => sendResponse(errorResponse(error)));
+    return true;
+  }
+  if (message?.type === "XS_DIRECTORY_STATUS") {
+    getDirectoryStatusPayload().then(sendResponse).catch((error) => sendResponse(errorResponse(error)));
+    return true;
+  }
+  if (message?.type === "XS_PREPARE_EXPORT") {
+    prepareExportTarget(message).then((result) => sendResponse({ ok: true, ...result }))
+      .catch((error) => sendResponse(errorResponse(error)));
+    return true;
+  }
+  if (message?.type === "XS_WRITE_EXPORT") {
+    writeExportFiles(message).then((result) => sendResponse({ ok: true, ...result }))
+      .catch((error) => sendResponse(errorResponse(error)));
+    return true;
+  }
   if (message?.type !== "XS_FETCH_IMAGE_AS_DATA_URL") return false;
   (async () => {
     try {
@@ -97,19 +201,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return true;
 });
 
-// 工具栏图标不再弹出 popup：点击后通知当前心声帖子页的内容脚本打开页内完整设置面板。
-chrome.action.onClicked.addListener((clickedTab) => {
-  (async () => {
-    try {
-      let tab = clickedTab;
-      if (!tab?.id) {
-        const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-        tab = tabs && tabs[0];
-      }
-      if (!tab?.id) return;
-      await chrome.tabs.sendMessage(tab.id, { type: "XS_OPEN_SETTINGS" });
-    } catch (_) {
-      // 当前标签不是已注入扩展的心声帖子详情页时，图标点击不产生任何副作用。
-    }
-  })();
+async function getDirectoryStatusPayload() {
+  const status = await DirectoryStore.getDirectoryStatus();
+  return { ok: true, ...status };
+}
+
+// 工具栏图标始终打开本地设置页（options.html），不再打开任何页内保存目录对话框。
+chrome.action.onClicked.addListener(() => {
+  void chrome.runtime.openOptionsPage();
 });
